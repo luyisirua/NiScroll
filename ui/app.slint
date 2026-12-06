@@ -1,371 +1,278 @@
-import { Button, Slider, Switch, ComboBox, GroupBox, VerticalBox, HorizontalBox, TabWidget } from "std-widgets.slint";
+import { Button, Slider, Switch, ComboBox, CheckBox, LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
+
+component SectionTitle inherits Text {
+    font-size: 12px;
+    font-weight: 600;
+    color: #656d76;
+}
+
+component Card inherits Rectangle {
+    background: #ffffff;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: #e1e4e8;
+}
+
+component ParamRow inherits HorizontalBox {
+    in property <string> label;
+    in property <string> unit;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in property <int> decimals: 0;
+    in-out property <float> value;
+    callback edited(float);
+
+    padding: 0px;
+    height: 26px;
+    Text { width: 120px; text: root.label; font-size: 13px; color: #1f2328; vertical-alignment: center; }
+    Slider {
+        minimum: root.minimum; maximum: root.maximum; step: root.step;
+        value <=> root.value;
+        changed(v) => { root.edited(v); }
+    }
+    Text {
+        width: 62px;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        font-size: 12px;
+        color: #57606a;
+        text: (root.decimals == 0 ? Math.round(root.value) : Math.round(root.value * 10) / 10) + " " + root.unit;
+    }
+}
+
+component OptionRow inherits HorizontalBox {
+    in property <string> label;
+    in-out property <bool> checked;
+    callback toggled(bool);
+    padding: 0px;
+    height: 26px;
+    Text { text: root.label; font-size: 13px; color: #1f2328; vertical-alignment: center; }
+    Rectangle { horizontal-stretch: 1; }
+    Switch {
+        checked <=> root.checked;
+        toggled() => { root.toggled(self.checked); }
+    }
+}
 
 export component SettingsWindow inherits Window {
-    title: "NimbusScroll Settings";
-    width: 640px;
-    height: 520px;
+    title: root.is_zh ? "NiScroll 设置" : "NiScroll Settings";
+    icon: @image-url("../app.png");
+    width: 460px;
+    height: 730px;
+    background: #f5f6f8;
 
-    in-out property <[string]> mouse_devices: [];
-    in-out property <string> selected_mouse: "";
-    in-out property <bool> show_mouse_selector: false;
-
-    in-out property <[string]> easing_functions: [];
-    in-out property <string> selected_easing: "linear";
-
-    in-out property <float> normal_gain: 0.08;
-    in-out property <float> normal_damping: 0.975;
-    in-out property <float> drag_gain: 0.035;
-    in-out property <float> drag_damping: 0.985;
-
-    in-out property <float> drag_deadzone_px: 3.0;
-    in-out property <float> tap_max_duration_ms: 220.0;
-    in-out property <float> loop_sleep_ms: 4.0;
-    in-out property <float> max_velocity_hires: 18.0;
+    in-out property <bool> is_zh: true;
     in-out property <bool> smooth_enabled: true;
-    in-out property <bool> middle_scroll_enabled: true;
+    in-out property <bool> auto_start: false;
+    in-out property <float> step_px: 100;
+    in-out property <float> animation_ms: 360;
+    in-out property <float> accel_delta_ms: 70;
+    in-out property <float> accel_max: 7;
+    in-out property <float> tail_head_ratio: 3;
+    in-out property <bool> easing: true;
+    in-out property <bool> shift_horizontal: true;
+    in-out property <bool> horizontal_smooth: true;
+    in-out property <bool> reverse: false;
+    in-out property <string> excluded_apps: "";
+    in-out property <bool> builtin_exclusions: true;
+    in-out property <string> refresh_info: "60 Hz";
 
-    callback mouse_device_selected(string);
-    callback easing_selected(string);
-    callback normal_gain_changed(float);
-    callback normal_damping_changed(float);
-    callback drag_gain_changed(float);
-    callback drag_damping_changed(float);
-    callback drag_deadzone_px_changed(float);
-    callback tap_max_duration_ms_changed(float);
-    callback loop_sleep_ms_changed(float);
-    callback max_velocity_hires_changed(float);
+    callback builtin_exclusions_changed(bool);
+    callback lang_selected(string);
     callback smooth_enabled_changed(bool);
-    callback middle_scroll_enabled_changed(bool);
-
+    callback auto_start_changed(bool);
+    callback step_px_changed(float);
+    callback animation_ms_changed(float);
+    callback accel_delta_ms_changed(float);
+    callback accel_max_changed(float);
+    callback tail_head_ratio_changed(float);
+    callback easing_changed(bool);
+    callback shift_horizontal_changed(bool);
+    callback horizontal_smooth_changed(bool);
+    callback reverse_changed(bool);
+    callback excluded_apps_changed(string);
     callback reset_defaults();
     callback open_about();
     callback request_close();
 
     VerticalBox {
-        spacing: 4px;
-        padding: 4px;
-
-        Text {
-            text: "NimbusScroll settings";
-            font-size: 18px;
-            horizontal-alignment: center;
-        }
-
-        TabWidget {
-            current-index: 0;
-
-            Tab {
-                title: "General";
-
-                VerticalBox {
-                    spacing: 4px;
-                    padding: 0px;
-
-                    GroupBox {
-                        title: "Mouse";
-                        visible: root.show_mouse_selector;
-
-                        VerticalBox {
-                            spacing: 2px;
-                            padding: 0px;
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Input device"; }
-                                ComboBox {
-                                    model: root.mouse_devices;
-                                    current-value: root.selected_mouse;
-                                    selected(value) => {
-                                        root.selected_mouse = value;
-                                        root.mouse_device_selected(value);
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    GroupBox {
-                        title: "Scroll behavior";
-
-                        VerticalBox {
-                            spacing: 2px;
-                            padding: 0px;
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Enable smooth scrolling"; }
-                                Switch {
-                                    checked: root.smooth_enabled;
-                                    toggled() => {
-                                        root.smooth_enabled = self.checked;
-                                        root.smooth_enabled_changed(self.checked);
-                                    }
-                                }
-                            }
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Normal gain"; }
-                                Slider {
-                                    minimum: 0.0;
-                                    maximum: 0.30;
-                                    step: 0.001;
-                                    value: root.normal_gain;
-                                    changed(v) => {
-                                        root.normal_gain = v;
-                                        root.normal_gain_changed(v);
-                                    }
-                                }
-                                Text { width: 72px; horizontal-alignment: right; text: "" + root.normal_gain; }
-                            }
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Normal damping"; }
-                                Slider {
-                                    minimum: 0.0;
-                                    maximum: 1.0;
-                                    step: 0.001;
-                                    value: root.normal_damping;
-                                    changed(v) => {
-                                        root.normal_damping = v;
-                                        root.normal_damping_changed(v);
-                                    }
-                                }
-                                Text { width: 72px; horizontal-alignment: right; text: "" + root.normal_damping; }
-                            }
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Drag gain"; }
-                                Slider {
-                                    minimum: 0.0;
-                                    maximum: 0.30;
-                                    step: 0.001;
-                                    value: root.drag_gain;
-                                    changed(v) => {
-                                        root.drag_gain = v;
-                                        root.drag_gain_changed(v);
-                                    }
-                                }
-                                Text { width: 72px; horizontal-alignment: right; text: "" + root.drag_gain; }
-                            }
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Drag damping"; }
-                                Slider {
-                                    minimum: 0.0;
-                                    maximum: 1.0;
-                                    step: 0.001;
-                                    value: root.drag_damping;
-                                    changed(v) => {
-                                        root.drag_damping = v;
-                                        root.drag_damping_changed(v);
-                                    }
-                                }
-                                Text { width: 72px; horizontal-alignment: right; text: "" + root.drag_damping; }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Middle drag";
-
-                VerticalBox {
-                    spacing: 4px;
-                    padding: 0px;
-
-                    GroupBox {
-                        title: "Middle drag";
-
-                        VerticalBox {
-                            spacing: 2px;
-                            padding: 0px;
-
-                            HorizontalBox {
-                                Text { width: 140px; text: "Enable middle scroll"; }
-                                Switch {
-                                    checked: root.middle_scroll_enabled;
-                                    toggled() => {
-                                        root.middle_scroll_enabled = self.checked;
-                                        root.middle_scroll_enabled_changed(self.checked);
-                                    }
-                                }
-                            }
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Deadzone (px)"; }
-                                Slider {
-                                    minimum: 0.0;
-                                    maximum: 20.0;
-                                    step: 0.1;
-                                    value: root.drag_deadzone_px;
-                                    changed(v) => {
-                                        root.drag_deadzone_px = v;
-                                        root.drag_deadzone_px_changed(v);
-                                    }
-                                }
-                                Text { width: 72px; horizontal-alignment: right; text: "" + root.drag_deadzone_px; }
-                            }
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Tap (ms)"; }
-                                Slider {
-                                    minimum: 20.0;
-                                    maximum: 500.0;
-                                    step: 1.0;
-                                    value: root.tap_max_duration_ms;
-                                    changed(v) => {
-                                        root.tap_max_duration_ms = v;
-                                        root.tap_max_duration_ms_changed(v);
-                                    }
-                                }
-                                Text { width: 72px; horizontal-alignment: right; text: "" + root.tap_max_duration_ms; }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Engine";
-
-                VerticalBox {
-                    spacing: 4px;
-                    padding: 0px;
-
-                    GroupBox {
-                        title: "Engine";
-
-                        VerticalBox {
-                            spacing: 2px;
-                            padding: 0px;
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Easing"; }
-                                ComboBox {
-                                    model: root.easing_functions;
-                                    current-value: root.selected_easing;
-                                    selected(value) => {
-                                        root.selected_easing = value;
-                                        root.easing_selected(value);
-                                    }
-                                }
-                            }
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Loop (ms)"; }
-                                Slider {
-                                    minimum: 1.0;
-                                    maximum: 30.0;
-                                    step: 1.0;
-                                    value: root.loop_sleep_ms;
-                                    changed(v) => {
-                                        root.loop_sleep_ms = v;
-                                        root.loop_sleep_ms_changed(v);
-                                    }
-                                }
-                                Text { width: 72px; horizontal-alignment: right; text: "" + root.loop_sleep_ms; }
-                            }
-
-                            HorizontalBox {
-                                spacing: 4px;
-                                Text { width: 140px; text: "Max velocity"; }
-                                Slider {
-                                    minimum: 1.0;
-                                    maximum: 40.0;
-                                    step: 0.1;
-                                    value: root.max_velocity_hires;
-                                    changed(v) => {
-                                        root.max_velocity_hires = v;
-                                        root.max_velocity_hires_changed(v);
-                                    }
-                                }
-                                Text { width: 72px; horizontal-alignment: right; text: "" + root.max_velocity_hires; }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        padding: 14px;
+        spacing: 10px;
 
         HorizontalBox {
-            spacing: 4px;
-
-            Button {
-                text: "Reset";
-                clicked => { root.reset_defaults(); }
+            padding: 0px;
+            Text {
+                text: root.is_zh ? "NiScroll 平滑滚动" : "NiScroll";
+                font-size: 16px;
+                font-weight: 700;
+                color: #1f2328;
+                vertical-alignment: center;
             }
-
-            Button {
-                text: "About";
-                clicked => { root.open_about(); }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                background: #e6f0ff;
+                border-radius: 4px;
+                height: 22px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text { text: root.refresh_info; font-size: 11px; font-weight: 600; color: #0969da; vertical-alignment: center; }
+                }
             }
+        }
 
-            Button {
-                text: "Close";
-                clicked => { root.request_close(); }
+        // 常规
+        Card {
+            VerticalBox {
+                padding: 12px;
+                spacing: 6px;
+                SectionTitle { text: root.is_zh ? "常规" : "General"; }
+                HorizontalBox {
+                    padding: 0px; height: 28px;
+                    Text { text: root.is_zh ? "界面语言" : "Language"; font-size: 13px; color: #1f2328; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    ComboBox {
+                        width: 120px;
+                        height: 26px;
+                        model: ["简体中文", "English"];
+                        current-value: root.is_zh ? "简体中文" : "English";
+                        selected(val) => { root.is_zh = (val == "简体中文"); root.lang_selected(val); }
+                    }
+                }
+                OptionRow {
+                    label: root.is_zh ? "启用平滑滚动" : "Enable smooth scrolling";
+                    checked <=> root.smooth_enabled;
+                    toggled(v) => { root.smooth_enabled_changed(v); }
+                }
+                OptionRow {
+                    label: root.is_zh ? "开机自动启动" : "Start with Windows";
+                    checked <=> root.auto_start;
+                    toggled(v) => { root.auto_start_changed(v); }
+                }
             }
+        }
+
+        // 滚动参数（与 SmoothScroll 一致）
+        Card {
+            VerticalBox {
+                padding: 12px;
+                spacing: 6px;
+                SectionTitle { text: root.is_zh ? "滚动参数" : "Scrolling"; }
+                ParamRow {
+                    label: root.is_zh ? "步长" : "Step size";
+                    unit: "px"; minimum: 10; maximum: 500; step: 5;
+                    value <=> root.step_px;
+                    edited(v) => { root.step_px_changed(v); }
+                }
+                ParamRow {
+                    label: root.is_zh ? "动画时长" : "Animation time";
+                    unit: "ms"; minimum: 50; maximum: 1500; step: 10;
+                    value <=> root.animation_ms;
+                    edited(v) => { root.animation_ms_changed(v); }
+                }
+                ParamRow {
+                    label: root.is_zh ? "加速间隔" : "Acceleration delta";
+                    unit: "ms"; minimum: 5; maximum: 300; step: 5;
+                    value <=> root.accel_delta_ms;
+                    edited(v) => { root.accel_delta_ms_changed(v); }
+                }
+                ParamRow {
+                    label: root.is_zh ? "最大加速" : "Acceleration max";
+                    unit: "x"; minimum: 1; maximum: 20; step: 0.5; decimals: 1;
+                    value <=> root.accel_max;
+                    edited(v) => { root.accel_max_changed(v); }
+                }
+                ParamRow {
+                    label: root.is_zh ? "尾头比" : "Tail to head ratio";
+                    unit: "x"; minimum: 0; maximum: 10; step: 0.5; decimals: 1;
+                    value <=> root.tail_head_ratio;
+                    edited(v) => { root.tail_head_ratio_changed(v); }
+                }
+            }
+        }
+
+        // 选项
+        Card {
+            VerticalBox {
+                padding: 12px;
+                spacing: 6px;
+                SectionTitle { text: root.is_zh ? "选项" : "Options"; }
+                OptionRow {
+                    label: root.is_zh ? "动画缓动" : "Animation easing";
+                    checked <=> root.easing;
+                    toggled(v) => { root.easing_changed(v); }
+                }
+                OptionRow {
+                    label: root.is_zh ? "Shift + 滚轮水平滚动" : "Shift key horizontal scrolling";
+                    checked <=> root.shift_horizontal;
+                    toggled(v) => { root.shift_horizontal_changed(v); }
+                }
+                OptionRow {
+                    label: root.is_zh ? "水平滚动平滑" : "Horizontal smoothness";
+                    checked <=> root.horizontal_smooth;
+                    toggled(v) => { root.horizontal_smooth_changed(v); }
+                }
+                OptionRow {
+                    label: root.is_zh ? "反转滚轮方向" : "Reverse wheel direction";
+                    checked <=> root.reverse;
+                    toggled(v) => { root.reverse_changed(v); }
+                }
+                OptionRow {
+                    label: root.is_zh ? "内置排除名单（PDF/看图软件）" : "Built-in exclusions (PDF/image viewers)";
+                    checked <=> root.builtin_exclusions;
+                    toggled(v) => { root.builtin_exclusions_changed(v); }
+                }
+                Text {
+                    text: root.is_zh ? "额外排除的程序（逗号分隔；可写 程序名:窗口类名）" : "Extra excluded apps (comma separated; exe or exe:windowclass)";
+                    font-size: 12px;
+                    color: #57606a;
+                }
+                LineEdit {
+                    height: 28px;
+                    text: root.excluded_apps;
+                    placeholder-text: "game.exe, photoshop.exe";
+                    accepted(t) => { root.excluded_apps = t; root.excluded_apps_changed(t); }
+                    edited(t) => { root.excluded_apps = t; root.excluded_apps_changed(t); }
+                }
+            }
+        }
+
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalBox {
+            padding: 0px;
+            spacing: 8px;
+            height: 30px;
+            Button { text: root.is_zh ? "恢复默认" : "Defaults"; clicked => { root.reset_defaults(); } }
+            Button { text: root.is_zh ? "关于" : "About"; clicked => { root.open_about(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Button { text: root.is_zh ? "最小化到托盘" : "Hide"; primary: true; clicked => { root.request_close(); } }
         }
     }
 }
 
 export component AboutWindow inherits Window {
-    title: "About NimbusScroll";
-    width: 420px;
-    height: 220px;
-
+    title: root.is_zh ? "关于 NiScroll" : "About NiScroll";
+    icon: @image-url("../app.png");
+    width: 340px;
+    height: 170px;
+    background: #ffffff;
+    in-out property <bool> is_zh: true;
     in-out property <string> version: "v1.0.0";
-
-    callback request_close();
-    callback open_github();
-    callback open_telegram();
-
+    callback request_close(); callback open_github(); callback open_telegram();
     VerticalBox {
-        spacing: 6px;
-        padding: 8px;
-
+        spacing: 8px; padding: 14px;
+        Text { text: "NiScroll " + root.version; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
         Text {
-            text: "NimbusScroll";
-            font-size: 22px;
-            horizontal-alignment: center;
+            text: root.is_zh ? "SmoothScroll 风格的全局平滑滚动工具" : "SmoothScroll-style system-wide smooth scrolling";
+            font-size: 12px; color: #57606a; horizontal-alignment: center;
         }
-
-        Text {
-            text: "Version: " + root.version;
-            horizontal-alignment: center;
-        }
-
-        Text {
-            text: "Tray-based smooth scrolling.";
-            horizontal-alignment: center;
-        }
-
         HorizontalBox {
-            spacing: 8px;
-            horizontal-stretch: 1;
-
-            Button {
-                text: "GitHub";
-                clicked => { root.open_github(); }
-            }
-
-            Button {
-                text: "Telegram";
-                clicked => { root.open_telegram(); }
-            }
-
-            Button {
-                text: "Close";
-                clicked => { root.request_close(); }
-            }
+            padding: 0px;
+            Rectangle { horizontal-stretch: 1; }
+            Button { width: 80px; height: 28px; text: root.is_zh ? "关闭" : "Close"; clicked => { root.request_close(); } }
+            Rectangle { horizontal-stretch: 1; }
         }
     }
 }

@@ -3,6 +3,21 @@
 version = 4
 
 [[package]]
+name = "NiScroll"
+version = "1.0.0"
+dependencies = [
+ "evdev",
+ "ksni",
+ "num-traits",
+ "slint",
+ "slint-build",
+ "tokio",
+ "tray-icon",
+ "windows 0.56.0",
+ "winres",
+]
+
+[[package]]
 name = "ab_glyph"
 version = "0.2.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3279,21 +3294,6 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
-
-[[package]]
-name = "nimbusscroll"
-version = "1.0.0"
-dependencies = [
- "evdev",
- "ksni",
- "num-traits",
- "slint",
- "slint-build",
- "tokio",
- "tray-icon",
- "windows 0.56.0",
- "winres",
-]
 
 [[package]]
 name = "nix"

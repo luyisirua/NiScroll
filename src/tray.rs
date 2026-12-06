@@ -15,43 +15,41 @@ pub(crate) struct UiHandles {
 impl UiHandles {
     pub fn show_settings(&self) {
         let cfg = self.config.clone();
-        let _ = self.settings.upgrade_in_event_loop(move |win| {
-            sync_settings(&win, &cfg);
-            let _ = win.show();
-        });
+        let _ = self.settings.upgrade_in_event_loop(move |win| { sync_settings(&win, &cfg); let _ = win.show(); });
     }
-
     pub fn show_about(&self) {
-        let _ = self.about.upgrade_in_event_loop(move |win| {
-            let _ = win.show();
-        });
+        let cfg = self.config.clone();
+        let _ = self.about.upgrade_in_event_loop(move |win| { win.set_is_zh(cfg.is_zh()); let _ = win.show(); });
     }
 }
 
 pub(crate) fn sync_settings(win: &SettingsWindow, cfg: &ScrollConfig) {
-    win.set_normal_gain(cfg.normal_wheel_gain() as f32);
-    win.set_normal_damping(cfg.normal_wheel_damping() as f32);
-    win.set_drag_gain(cfg.drag_wheel_gain() as f32);
-    win.set_drag_damping(cfg.drag_wheel_damping() as f32);
-    win.set_drag_deadzone_px(cfg.drag_deadzone_px() as f32);
-    win.set_tap_max_duration_ms(cfg.tap_max_duration_ms() as f32);
-    win.set_loop_sleep_ms(cfg.loop_sleep_ms() as f32);
-    win.set_max_velocity_hires(cfg.max_velocity_hires() as f32);
-    win.set_smooth_enabled(cfg.smooth_enabled());
-    win.set_middle_scroll_enabled(cfg.middle_scroll_enabled());
+    let s = cfg.snapshot();
+    win.set_is_zh(s.is_zh);
+    win.set_smooth_enabled(s.smooth_enabled);
+    win.set_step_px(s.step_px as f32);
+    win.set_animation_ms(s.animation_ms as f32);
+    win.set_accel_delta_ms(s.accel_delta_ms as f32);
+    win.set_accel_max(s.accel_max as f32);
+    win.set_tail_head_ratio(s.tail_head_ratio as f32);
+    win.set_easing(s.easing);
+    win.set_shift_horizontal(s.shift_horizontal);
+    win.set_horizontal_smooth(s.horizontal_smooth);
+    win.set_reverse(s.reverse);
+    win.set_excluded_apps(s.excluded_text().into());
+    win.set_builtin_exclusions(s.builtin_exclusions);
+    #[cfg(target_os = "windows")]
+    {
+        win.set_auto_start(crate::windows::is_autostart_enabled());
+        let hz = crate::windows::query_display_hz();
+        cfg.set_detected_hz(hz);
+        win.set_refresh_info(format!("{} Hz", hz).into());
+    }
 }
 
 pub(crate) fn start(ui: UiHandles) -> Result<(), Box<dyn Error>> {
-    #[cfg(target_os = "linux")]
-    {
-        return crate::tray_wayland::start(ui);
-    }
-
     #[cfg(target_os = "windows")]
-    {
-        return crate::tray_windows::start(ui);
-    }
-
+    return crate::tray_windows::start(ui);
     #[allow(unreachable_code)]
     Ok(())
 }

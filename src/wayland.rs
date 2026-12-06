@@ -16,21 +16,21 @@ const EV_KEY: u16 = 1;
 const EV_REL: u16 = 2;
 
 #[derive(Debug)]
-struct NimbusScrollError(String);
+struct NiScrollError(String);
 
-impl std::fmt::Display for NimbusScrollError {
+impl std::fmt::Display for NiScrollError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 
-impl Error for NimbusScrollError {}
+impl Error for NiScrollError {}
 
 pub(crate) struct WaylandBackend;
 
 fn boxed_io_error_with_hint(err: std::io::Error, hint: &str) -> Box<dyn Error> {
     if err.kind() == ErrorKind::PermissionDenied {
-        Box::new(NimbusScrollError(format!("{hint}: {err}")))
+        Box::new(NiScrollError(format!("{hint}: {err}")))
     } else {
         Box::new(err)
     }
@@ -223,7 +223,7 @@ fn guess_mouse_event_from_proc() -> Result<String, Box<dyn Error>> {
         }
     }
 
-    Err(Box::new(NimbusScrollError(
+    Err(Box::new(NiScrollError(
         "не удалось автоматически найти mouse event-устройство".to_string(),
     )))
 }
@@ -293,7 +293,7 @@ fn build_virtual_mouse_impl() -> Result<VirtualDevice, Box<dyn Error>> {
 
     let dev = VirtualDevice::builder()
         .map_err(|e| boxed_io_error_with_hint(e, "не удалось создать uinput builder"))?
-        .name("NimbusScroll Wayland")
+        .name("NiScroll Wayland")
         .with_properties(&props)
         .map_err(|e| {
             boxed_io_error_with_hint(e, "не удалось задать properties для виртуальной мыши")

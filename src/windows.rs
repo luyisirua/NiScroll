@@ -1,784 +1,410 @@
-use crate::app::Backend;
-use crate::engine::{InputEvent, MouseDeviceInfo, OutputEvent, ScrollAxis, ScrollKey};
-
-use std::collections::VecDeque;
-use std::error::Error;
+use crate::scroller::{Scroller, WHEEL_DELTA};
 use std::ffi::c_void;
 use std::mem::{self, ManuallyDrop};
 use std::ptr;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-type BOOL = i32;
-type UINT = u32;
-type DWORD = u32;
-type WORD = u16;
-type LONG = i32;
-type ULONG_PTR = usize;
-type WPARAM = usize;
-type LPARAM = isize;
-type LRESULT = isize;
-type HANDLE = *mut c_void;
-type HINSTANCE = *mut c_void;
-type HMODULE = *mut c_void;
-type HWND = *mut c_void;
-type HRAWINPUT = isize;
-type HHOOK = *mut c_void;
+type BOOL = i32; type UINT = u32; type DWORD = u32; type WORD = u16; type LONG = i32;
+type ULONG_PTR = usize; type WPARAM = usize; type LPARAM = isize; type LRESULT = isize;
+type HANDLE = *mut c_void; type HWND = *mut c_void; type HHOOK = *mut c_void;
 
-pub(crate) struct WindowsBackend;
+const WH_MOUSE_LL: i32 = 14; const HC_ACTION: i32 = 0; const WM_QUIT: UINT = 0x0012;
+const WM_MOUSEWHEEL: UINT = 0x020A; const WM_MOUSEHWHEEL: UINT = 0x020E;
+const MOUSEEVENTF_WHEEL: DWORD = 0x0800; const MOUSEEVENTF_HWHEEL: DWORD = 0x1000;
+const LLMHF_INJECTED: DWORD = 0x01;
+const CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: DWORD = 0x00000002;
+const TIMER_ALL_ACCESS: DWORD = 0x001F0003; const INFINITE: DWORD = 0xFFFFFFFF;
+const GA_PARENT: UINT = 1; const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
+const TOKEN_QUERY: DWORD = 0x0008; const TOKEN_ELEVATION_CLASS: i32 = 20;
+const MONITOR_DEFAULTTONEAREST: DWORD = 2;
+const VK_SHIFT: i32 = 0x10; const VK_CONTROL: i32 = 0x11; const VK_MENU: i32 = 0x12;
+const VK_LWIN: i32 = 0x5B; const VK_RWIN: i32 = 0x5C;
+const INJECTED_TAG: ULONG_PTR = 0x4E49_5343_524F_4C4C;
 
-const XBUTTON1_DATA: u32 = 1;
-const XBUTTON2_DATA: u32 = 2;
+static HOOK_THREAD_ID: OnceLock<u32> = OnceLock::new();
+static ENGINE_STARTED: OnceLock<()> = OnceLock::new();
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+static SCROLLER: Mutex<Scroller> = Mutex::new(Scroller { vertical: crate::scroller::Axis::DEFAULT, horizontal: crate::scroller::Axis::DEFAULT });
+/// 自动复位事件：钩子收到滚轮后唤醒空闲中的动画线程
+static WAKE_EVENT: AtomicIsize = AtomicIsize::new(0);
 
-const WM_QUIT: UINT = 0x0012;
-const WM_DESTROY: UINT = 0x0002;
-const WM_INPUT: UINT = 0x00FF;
-const WM_KEYDOWN: UINT = 0x0100;
-const WM_KEYUP: UINT = 0x0101;
-const WM_SYSKEYDOWN: UINT = 0x0104;
-const WM_SYSKEYUP: UINT = 0x0105;
-
-const RIDEV_INPUTSINK: DWORD = 0x00000100;
-const RID_INPUT: UINT = 0x10000003;
-
-const RIM_TYPEMOUSE: DWORD = 0;
-const RIM_TYPEKEYBOARD: DWORD = 1;
-
-const RI_MOUSE_LEFT_BUTTON_DOWN: WORD = 0x0001;
-const RI_MOUSE_LEFT_BUTTON_UP: WORD = 0x0002;
-const RI_MOUSE_RIGHT_BUTTON_DOWN: WORD = 0x0004;
-const RI_MOUSE_RIGHT_BUTTON_UP: WORD = 0x0008;
-const RI_MOUSE_MIDDLE_BUTTON_DOWN: WORD = 0x0010;
-const RI_MOUSE_MIDDLE_BUTTON_UP: WORD = 0x0020;
-const RI_MOUSE_BUTTON_4_DOWN: WORD = 0x0040;
-const RI_MOUSE_BUTTON_4_UP: WORD = 0x0080;
-const RI_MOUSE_BUTTON_5_DOWN: WORD = 0x0100;
-const RI_MOUSE_BUTTON_5_UP: WORD = 0x0200;
-const RI_MOUSE_WHEEL: WORD = 0x0400;
-const RI_MOUSE_HWHEEL: WORD = 0x0800;
-
-const RI_KEY_BREAK: WORD = 0x0001;
-
-const MOUSEEVENTF_MOVE: DWORD = 0x0001;
-const MOUSEEVENTF_LEFTDOWN: DWORD = 0x0002;
-const MOUSEEVENTF_LEFTUP: DWORD = 0x0004;
-const MOUSEEVENTF_RIGHTDOWN: DWORD = 0x0008;
-const MOUSEEVENTF_RIGHTUP: DWORD = 0x0010;
-const MOUSEEVENTF_MIDDLEDOWN: DWORD = 0x0020;
-const MOUSEEVENTF_MIDDLEUP: DWORD = 0x0040;
-const MOUSEEVENTF_XDOWN: DWORD = 0x0080;
-const MOUSEEVENTF_XUP: DWORD = 0x0100;
-const MOUSEEVENTF_WHEEL: DWORD = 0x0800;
-const MOUSEEVENTF_HWHEEL: DWORD = 0x1000;
-const MOUSEEVENTF_MOVE_NOCOALESCE: DWORD = 0x2000;
-
-const HWND_MESSAGE: HWND = (-3isize) as HWND;
-
-static MAGIC_WORD: [u8; 8] = *b"PASS\0\0\0\0";
-
-#[derive(Default)]
-pub struct WindowsMouseHandle;
-
-#[derive(Default)]
-pub struct WindowsKeyboardHandle;
-
-#[derive(Default)]
-pub struct WindowsOutputHandle;
-
-pub struct WindowsInputState {
-    mouse_events: Mutex<VecDeque<InputEvent>>,
-    keyboard_events: Mutex<VecDeque<InputEvent>>,
-}
-
-impl WindowsInputState {
-    fn new() -> Self {
-        Self {
-            mouse_events: Mutex::new(VecDeque::new()),
-            keyboard_events: Mutex::new(VecDeque::new()),
-        }
-    }
-
-    fn push_mouse(&self, ev: InputEvent) {
-        if let Ok(mut q) = self.mouse_events.lock() {
-            q.push_back(ev);
-        }
-    }
-
-    fn push_keyboard(&self, ev: InputEvent) {
-        if let Ok(mut q) = self.keyboard_events.lock() {
-            q.push_back(ev);
-        }
-    }
-
-    fn drain_mouse(&self) -> Vec<InputEvent> {
-        let mut out = Vec::new();
-        if let Ok(mut q) = self.mouse_events.lock() {
-            while let Some(ev) = q.pop_front() {
-                out.push(ev);
-            }
-        }
-        out
-    }
-
-    fn drain_keyboard(&self) -> Vec<InputEvent> {
-        let mut out = Vec::new();
-        if let Ok(mut q) = self.keyboard_events.lock() {
-            while let Some(ev) = q.pop_front() {
-                out.push(ev);
-            }
-        }
-        out
-    }
-}
-
-static STATE: OnceLock<Arc<WindowsInputState>> = OnceLock::new();
-static RAW_THREAD_ID: OnceLock<u32> = OnceLock::new();
-static RAW_THREAD_STARTED: OnceLock<()> = OnceLock::new();
-
-fn state() -> Arc<WindowsInputState> {
-    STATE
-        .get_or_init(|| Arc::new(WindowsInputState::new()))
-        .clone()
+fn now_ms() -> f64 {
+    EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
 pub(crate) fn request_exit() {
-    if let Some(id) = RAW_THREAD_ID.get().copied() {
-        unsafe {
-            let _ = PostThreadMessageA(id, WM_QUIT, 0, 0);
-        }
+    if let Some(id) = HOOK_THREAD_ID.get().copied() {
+        unsafe { let _ = PostThreadMessageW(id, WM_QUIT, 0, 0); }
     }
+    let ev = WAKE_EVENT.load(Ordering::Relaxed);
+    if ev != 0 { unsafe { SetEvent(ev as HANDLE); } }
 }
 
-fn ensure_thread_started() {
-    let _ = RAW_THREAD_STARTED.get_or_init(|| {
-        let _ = std::thread::Builder::new()
-            .name("nimbusscroll-win-rawinput".into())
-            .spawn(move || unsafe {
-                raw_input_thread_main();
-            });
-    });
-}
-
-fn list_mouse_devices_impl() -> Result<Vec<MouseDeviceInfo>, Box<dyn Error>> {
-    Ok(Vec::new())
-}
-
-fn default_mouse_path_impl() -> Result<Option<String>, Box<dyn Error>> {
-    Ok(None)
-}
-
-fn open_mouse_device_impl(_path: Option<&str>) -> Result<WindowsMouseHandle, Box<dyn Error>> {
-    ensure_thread_started();
-    Ok(WindowsMouseHandle)
-}
-
-fn open_keyboard_devices_impl() -> Result<Vec<WindowsKeyboardHandle>, Box<dyn Error>> {
-    ensure_thread_started();
-    Ok(vec![WindowsKeyboardHandle])
-}
-
-fn build_virtual_mouse_impl() -> Result<WindowsOutputHandle, Box<dyn Error>> {
-    ensure_thread_started();
-    Ok(WindowsOutputHandle)
-}
-
-fn reset_virtual_mouse_buttons_impl(_out: &mut WindowsOutputHandle) -> Result<(), Box<dyn Error>> {
-    Ok(())
-}
-
-fn poll_mouse_events_impl() -> Vec<InputEvent> {
-    state().drain_mouse()
-}
-
-fn poll_keyboard_events_impl() -> Vec<InputEvent> {
-    state().drain_keyboard()
-}
-
-fn active_window_signature_impl() -> Option<String> {
+fn refresh_rate_of(device: *const u16) -> Option<u32> {
     unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
-            None
-        } else {
-            Some(format!("{:p}", hwnd))
+        let mut buf = [0u8; 220];
+        buf[68..70].copy_from_slice(&(220u16).to_le_bytes());
+        if EnumDisplaySettingsW(device, 0xFFFFFFFF, buf.as_mut_ptr() as *mut c_void) != 0 {
+            let hz = u32::from_le_bytes([buf[184], buf[185], buf[186], buf[187]]);
+            if (30..=1000).contains(&hz) { return Some(hz); }
         }
+    }
+    None
+}
+
+/// 查询鼠标所在显示器的刷新率（多显示器不同刷新率时也能对齐）
+pub(crate) fn query_display_hz() -> u32 {
+    unsafe {
+        let mut pt = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut pt) != 0 {
+            let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if !mon.is_null() {
+                let mut info: MONITORINFOEXW = mem::zeroed();
+                info.cb_size = mem::size_of::<MONITORINFOEXW>() as u32;
+                if GetMonitorInfoW(mon, &mut info) != 0 {
+                    if let Some(hz) = refresh_rate_of(info.sz_device.as_ptr()) { return hz; }
+                }
+            }
+        }
+    }
+    refresh_rate_of(ptr::null()).unwrap_or(60)
+}
+
+pub(crate) fn is_autostart_enabled() -> bool {
+    std::process::Command::new("reg")
+        .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "NiScroll"])
+        .creation_flags_no_window()
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+pub(crate) fn set_autostart_enabled(enable: bool) {
+    if enable {
+        if let Ok(exe) = std::env::current_exe() {
+            let val = format!("\"{}\"", exe.display());
+            let _ = std::process::Command::new("reg")
+                .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "NiScroll", "/t", "REG_SZ", "/d", &val, "/f"])
+                .creation_flags_no_window()
+                .status();
+        }
+    } else {
+        let _ = std::process::Command::new("reg")
+            .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "NiScroll", "/f"])
+            .creation_flags_no_window()
+            .status();
     }
 }
 
-fn send_mouse_input(flags: DWORD, data: DWORD, dx: LONG, dy: LONG) {
+trait NoWindow { fn creation_flags_no_window(&mut self) -> &mut Self; }
+impl NoWindow for std::process::Command {
+    fn creation_flags_no_window(&mut self) -> &mut Self {
+        use std::os::windows::process::CommandExt;
+        self.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+    }
+}
+
+#[inline]
+unsafe fn key_down(vk: i32) -> bool { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+
+/// 鼠标下窗口的信息，按 HWND 缓存，避免每次滚轮都查询进程
+struct TargetCache {
+    hwnd: usize,
+    exe: String,
+    classes: Vec<String>,
+    /// 目标是管理员权限进程而本程序不是：UIPI 会拦截注入的滚轮，必须放行原始消息
+    blocked: bool,
+}
+static TARGET_CACHE: Mutex<TargetCache> = Mutex::new(TargetCache { hwnd: 0, exe: String::new(), classes: Vec::new(), blocked: false });
+/// 最近一次接收滚轮的程序（供托盘“一键切换”使用）
+static LAST_APP: Mutex<String> = Mutex::new(String::new());
+static SELF_ELEVATED: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn last_scrolled_app() -> Option<String> {
+    LAST_APP.lock().ok().filter(|s| !s.is_empty()).map(|s| s.clone())
+}
+
+unsafe fn token_elevated(process: HANDLE) -> Option<bool> {
+    let mut token: HANDLE = ptr::null_mut();
+    if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 { return None; }
+    let mut elevation: DWORD = 0;
+    let mut ret: DWORD = 0;
+    let ok = GetTokenInformation(token, TOKEN_ELEVATION_CLASS, &mut elevation as *mut _ as *mut c_void, 4, &mut ret) != 0;
+    CloseHandle(token);
+    ok.then_some(elevation != 0)
+}
+
+fn self_elevated() -> bool {
+    *SELF_ELEVATED.get_or_init(|| unsafe { token_elevated(GetCurrentProcess()).unwrap_or(false) })
+}
+
+unsafe fn class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+    if n <= 0 { return String::new(); }
+    String::from_utf16_lossy(&buf[..n as usize]).to_lowercase()
+}
+
+unsafe fn refresh_target(cache: &mut TargetCache, hwnd: HWND) {
+    cache.hwnd = hwnd as usize;
+    cache.exe.clear();
+    cache.classes.clear();
+    cache.blocked = false;
+
+    // 收集命中窗口及其祖先窗口的类名，支持 “exe:类名” 规则
+    let mut w = hwnd;
+    for _ in 0..16 {
+        if w.is_null() { break; }
+        let c = class_name(w);
+        if !c.is_empty() { cache.classes.push(c); }
+        w = GetAncestor(w, GA_PARENT);
+        if w == GetDesktopWindow() { break; }
+    }
+
+    let mut pid: DWORD = 0;
+    GetWindowThreadProcessId(hwnd, &mut pid);
+    if pid == 0 { return; }
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if h.is_null() {
+        // 连受限查询都打不开，多半是高权限/受保护进程，注入也会被拦截
+        cache.blocked = !self_elevated();
+        return;
+    }
+    let mut buf = [0u16; 520];
+    let mut len = buf.len() as DWORD;
+    if QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 {
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        cache.exe = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    }
+    if !self_elevated() {
+        cache.blocked = token_elevated(h).unwrap_or(true);
+    }
+    CloseHandle(h);
+}
+
+/// 鼠标所在位置的程序是否应当原样放行
+unsafe fn target_wants_passthrough(x: LONG, y: LONG) -> bool {
+    let hwnd = WindowFromPoint(POINT { x, y });
+    if hwnd.is_null() { return false; }
+    let Ok(mut cache) = TARGET_CACHE.lock() else { return false; };
+    if cache.hwnd != hwnd as usize {
+        refresh_target(&mut cache, hwnd);
+    }
+    if !cache.exe.is_empty() && cache.exe != own_exe() {
+        if let Ok(mut last) = LAST_APP.lock() {
+            if *last != cache.exe { *last = cache.exe.clone(); }
+        }
+    }
+    if cache.blocked { return true; }
+    if cache.exe.is_empty() { return false; }
+    crate::engine::config().read(|s| s.is_excluded(&cache.exe, &cache.classes))
+}
+
+fn own_exe() -> &'static str {
+    static OWN: OnceLock<String> = OnceLock::new();
+    OWN.get_or_init(|| {
+        std::env::current_exe().ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+            .unwrap_or_default()
+    })
+}
+
+enum Route { Pass, Vertical(f64), Horizontal(f64) }
+
+unsafe fn route_wheel(msg: UINT, delta: i32, info: &MSLLHOOKSTRUCT) -> Route {
+    let cfg = crate::engine::config();
+    let (enabled, shift_h, h_smooth, reverse) = cfg.read(|s| (s.smooth_enabled, s.shift_horizontal, s.horizontal_smooth, s.reverse));
+    // 无论是否平滑都先识别目标程序，保证托盘里的“当前程序”始终准确
+    let passthrough = target_wants_passthrough(info.pt.x, info.pt.y);
+    if !enabled || delta == 0 || passthrough { return Route::Pass; }
+    // Ctrl/Alt/Win 组合通常是缩放等功能，保持原生
+    if key_down(VK_CONTROL) || key_down(VK_MENU) || key_down(VK_LWIN) || key_down(VK_RWIN) { return Route::Pass; }
+    // 非 120 整数倍的增量来自触控板/高精度滚轮，本身已经平滑，直接放行
+    if delta % (WHEEL_DELTA as i32) != 0 { return Route::Pass; }
+
+    let mut notches = delta as f64 / WHEEL_DELTA;
+    if reverse { notches = -notches; }
+
+    if msg == WM_MOUSEWHEEL {
+        if key_down(VK_SHIFT) {
+            if !shift_h || !h_smooth { return Route::Pass; }
+            // Shift + 滚轮上 => 向左
+            return Route::Horizontal(-notches);
+        }
+        Route::Vertical(notches)
+    } else {
+        if !h_smooth { return Route::Pass; }
+        Route::Horizontal(notches)
+    }
+}
+
+unsafe extern "system" fn low_level_mouse_proc(n_code: i32, w_param: WPARAM, l_param: LPARAM) -> LRESULT {
+    if n_code == HC_ACTION && l_param != 0 {
+        let msg = w_param as UINT;
+        if msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL {
+            let info = &*(l_param as *const MSLLHOOKSTRUCT);
+            if info.dw_extra_info != INJECTED_TAG && (info.flags & LLMHF_INJECTED) == 0 {
+                let delta = ((info.mouse_data >> 16) as i16) as i32;
+                let route = route_wheel(msg, delta, info);
+                if !matches!(route, Route::Pass) {
+                    let params = crate::engine::config().params();
+                    let now = now_ms();
+                    if let Ok(mut sc) = SCROLLER.lock() {
+                        match route {
+                            Route::Vertical(n) => sc.vertical.push(n, now, &params),
+                            Route::Horizontal(n) => sc.horizontal.push(n, now, &params),
+                            Route::Pass => {}
+                        }
+                    }
+                    let ev = WAKE_EVENT.load(Ordering::Relaxed);
+                    if ev != 0 { SetEvent(ev as HANDLE); }
+                    return 1;
+                }
+            }
+        }
+    }
+    CallNextHookEx(ptr::null_mut(), n_code, w_param, l_param)
+}
+
+fn send_wheel(flags: DWORD, delta: i32) {
+    if delta == 0 { return; }
     unsafe {
         let input = INPUT {
             type_: 0,
             input: INPUT_UNION {
-                mi: ManuallyDrop::new(MOUSEINPUT {
-                    dx,
-                    dy,
-                    mouse_data: data as i32,
-                    dw_flags: flags,
-                    time: 0,
-                    dw_extra_info: MAGIC_WORD.as_ptr() as usize,
-                }),
+                mi: ManuallyDrop::new(MOUSEINPUT { dx: 0, dy: 0, mouse_data: delta, dw_flags: flags, time: 0, dw_extra_info: INJECTED_TAG }),
             },
         };
-
         let _ = SendInput(1, &input, mem::size_of::<INPUT>() as i32);
     }
 }
 
-fn send_relative_mouse_move(dx: i32, dy: i32) {
-    if dx == 0 && dy == 0 {
-        return;
+struct FrameTimer(HANDLE);
+impl FrameTimer {
+    fn new() -> Self {
+        unsafe { FrameTimer(CreateWaitableTimerExW(ptr::null_mut(), ptr::null(), CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)) }
     }
-    send_mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE, 0, dx, dy);
-}
-
-fn emit_output_impl(event: OutputEvent) {
-    match event {
-        OutputEvent::Key { key, value } => match key {
-            ScrollKey::Left => {
-                if value != 0 {
-                    send_mouse_input(MOUSEEVENTF_LEFTDOWN, 0, 0, 0);
-                } else {
-                    send_mouse_input(MOUSEEVENTF_LEFTUP, 0, 0, 0);
+    fn sleep(&self, d: Duration) {
+        let us = d.as_micros() as i64;
+        if us <= 0 { return; }
+        unsafe {
+            if !self.0.is_null() {
+                let due: i64 = -(us * 10);
+                if SetWaitableTimer(self.0, &due, 0, None, ptr::null_mut(), 0) != 0 {
+                    WaitForSingleObject(self.0, INFINITE);
+                    return;
                 }
-            }
-            ScrollKey::Right => {
-                if value != 0 {
-                    send_mouse_input(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0);
-                } else {
-                    send_mouse_input(MOUSEEVENTF_RIGHTUP, 0, 0, 0);
-                }
-            }
-            ScrollKey::Middle => {
-                if value != 0 {
-                    send_mouse_input(MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0);
-                } else {
-                    send_mouse_input(MOUSEEVENTF_MIDDLEUP, 0, 0, 0);
-                }
-            }
-            ScrollKey::Side => {
-                if value != 0 {
-                    send_mouse_input(MOUSEEVENTF_XDOWN, XBUTTON1_DATA, 0, 0);
-                } else {
-                    send_mouse_input(MOUSEEVENTF_XUP, XBUTTON1_DATA, 0, 0);
-                }
-            }
-            ScrollKey::Back => {
-                if value != 0 {
-                    send_mouse_input(MOUSEEVENTF_XDOWN, XBUTTON1_DATA, 0, 0);
-                } else {
-                    send_mouse_input(MOUSEEVENTF_XUP, XBUTTON1_DATA, 0, 0);
-                }
-            }
-            ScrollKey::Extra => {
-                if value != 0 {
-                    send_mouse_input(MOUSEEVENTF_XDOWN, XBUTTON2_DATA, 0, 0);
-                } else {
-                    send_mouse_input(MOUSEEVENTF_XUP, XBUTTON2_DATA, 0, 0);
-                }
-            }
-            ScrollKey::Forward => {
-                if value != 0 {
-                    send_mouse_input(MOUSEEVENTF_XDOWN, XBUTTON2_DATA, 0, 0);
-                } else {
-                    send_mouse_input(MOUSEEVENTF_XUP, XBUTTON2_DATA, 0, 0);
-                }
-            }
-            ScrollKey::LeftMeta | ScrollKey::RightMeta | ScrollKey::Task | ScrollKey::Other(_) => {}
-        },
-        OutputEvent::Rel { axis, value } => match axis {
-            ScrollAxis::X => send_relative_mouse_move(value, 0),
-            ScrollAxis::Y => send_relative_mouse_move(0, value),
-            ScrollAxis::Wheel => send_mouse_input(MOUSEEVENTF_WHEEL, value as u32, 0, 0),
-            ScrollAxis::WheelHiRes => send_mouse_input(MOUSEEVENTF_WHEEL, value as u32, 0, 0),
-            ScrollAxis::HWheel => send_mouse_input(MOUSEEVENTF_HWHEEL, value as u32, 0, 0),
-            ScrollAxis::HWheelHiRes => send_mouse_input(MOUSEEVENTF_HWHEEL, value as u32, 0, 0),
-            ScrollAxis::Other(_) => {}
-        },
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MSG {
-    hwnd: HWND,
-    message: UINT,
-    w_param: WPARAM,
-    l_param: LPARAM,
-    time: DWORD,
-    pt_x: LONG,
-    pt_y: LONG,
-    l_private: DWORD,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct RAWINPUTDEVICE {
-    us_usage_page: WORD,
-    us_usage: WORD,
-    dw_flags: DWORD,
-    hwnd_target: HWND,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct RAWINPUTHEADER {
-    dw_type: DWORD,
-    dw_size: DWORD,
-    h_device: HANDLE,
-    w_param: WPARAM,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct RAWMOUSE {
-    us_flags: WORD,
-    _reserved: WORD,
-    us_button_flags: WORD,
-    us_button_data: WORD,
-    ul_raw_buttons: DWORD,
-    l_last_x: LONG,
-    l_last_y: LONG,
-    ul_extra_information: DWORD,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct RAWKEYBOARD {
-    make_code: WORD,
-    flags: WORD,
-    reserved: WORD,
-    v_key: WORD,
-    message: UINT,
-    extra_information: DWORD,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-union RAWINPUT_DATA {
-    mouse: ManuallyDrop<RAWMOUSE>,
-    keyboard: ManuallyDrop<RAWKEYBOARD>,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct RAWINPUT {
-    header: RAWINPUTHEADER,
-    data: RAWINPUT_DATA,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct WNDCLASSA {
-    style: UINT,
-    lpfn_wnd_proc: Option<unsafe extern "system" fn(HWND, UINT, WPARAM, LPARAM) -> LRESULT>,
-    cb_cls_extra: i32,
-    cb_wnd_extra: i32,
-    h_instance: HINSTANCE,
-    h_icon: HANDLE,
-    h_cursor: HANDLE,
-    hbr_background: HANDLE,
-    lpsz_menu_name: *const u8,
-    lpsz_class_name: *const u8,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct INPUT {
-    type_: DWORD,
-    input: INPUT_UNION,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-union INPUT_UNION {
-    mi: ManuallyDrop<MOUSEINPUT>,
-    ki: ManuallyDrop<KEYBDINPUT>,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MOUSEINPUT {
-    dx: LONG,
-    dy: LONG,
-    mouse_data: i32,
-    dw_flags: DWORD,
-    time: DWORD,
-    dw_extra_info: ULONG_PTR,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct KEYBDINPUT {
-    w_vk: WORD,
-    w_scan: WORD,
-    dw_flags: DWORD,
-    time: DWORD,
-    dw_extra_info: ULONG_PTR,
-}
-
-#[link(name = "user32")]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn GetForegroundWindow() -> HWND;
-    fn PostThreadMessageA(id_thread: DWORD, msg: UINT, w_param: WPARAM, l_param: LPARAM) -> BOOL;
-    fn GetCurrentThreadId() -> DWORD;
-
-    fn SendInput(c_inputs: UINT, p_inputs: *const INPUT, cb_size: i32) -> UINT;
-
-    fn RegisterClassA(lp_wnd_class: *const WNDCLASSA) -> u16;
-    fn CreateWindowExA(
-        dw_ex_style: DWORD,
-        lp_class_name: *const u8,
-        lp_window_name: *const u8,
-        dw_style: DWORD,
-        x: i32,
-        y: i32,
-        n_width: i32,
-        n_height: i32,
-        h_wnd_parent: HWND,
-        h_menu: HANDLE,
-        h_instance: HINSTANCE,
-        lp_param: *mut c_void,
-    ) -> HWND;
-    fn DefWindowProcA(hwnd: HWND, msg: UINT, w_param: WPARAM, l_param: LPARAM) -> LRESULT;
-    fn DispatchMessageA(lp_msg: *const MSG) -> isize;
-    fn GetMessageA(lp_msg: *mut MSG, h_wnd: HWND, w_msg_filter_min: UINT, w_msg_filter_max: UINT) -> i32;
-    fn TranslateMessage(lp_msg: *const MSG) -> i32;
-    fn PostQuitMessage(n_exit_code: i32);
-
-    fn GetModuleHandleA(lp_module_name: *const u8) -> HMODULE;
-
-    fn RegisterRawInputDevices(
-        p_raw_input_devices: *const RAWINPUTDEVICE,
-        ui_num_devices: UINT,
-        cb_size: UINT,
-    ) -> BOOL;
-
-    fn GetRawInputData(
-        h_raw_input: HRAWINPUT,
-        ui_command: UINT,
-        p_data: *mut c_void,
-        pcb_size: *mut UINT,
-        cb_size_header: UINT,
-    ) -> UINT;
-}
-
-unsafe extern "system" fn raw_input_wnd_proc(
-    hwnd: HWND,
-    msg: UINT,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    match msg {
-        WM_INPUT => {
-            handle_raw_input(lparam);
-            0
-        }
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            0
-        }
-        _ => DefWindowProcA(hwnd, msg, wparam, lparam),
-    }
-}
-
-unsafe fn handle_raw_input(lparam: LPARAM) {
-    let mut size: UINT = 0;
-
-    if GetRawInputData(
-        lparam,
-        RID_INPUT,
-        ptr::null_mut(),
-        &mut size,
-        mem::size_of::<RAWINPUTHEADER>() as UINT,
-    ) == u32::MAX
-    {
-        return;
-    }
-
-    if size == 0 {
-        return;
-    }
-
-    let mut buf = vec![0u8; size as usize];
-    if GetRawInputData(
-        lparam,
-        RID_INPUT,
-        buf.as_mut_ptr() as *mut c_void,
-        &mut size,
-        mem::size_of::<RAWINPUTHEADER>() as UINT,
-    ) == u32::MAX
-    {
-        return;
-    }
-
-    let raw = ptr::read_unaligned(buf.as_ptr() as *const RAWINPUT);
-    let st = state();
-
-    match raw.header.dw_type {
-        RIM_TYPEMOUSE => {
-            let mouse = raw.data.mouse;
-
-            if mouse.ul_extra_information as usize == MAGIC_WORD.as_ptr() as usize {
-                return;
-            }
-
-            if mouse.l_last_x != 0 {
-                st.push_mouse(InputEvent::Rel {
-                    axis: ScrollAxis::X,
-                    value: mouse.l_last_x,
-                });
-            }
-
-            if mouse.l_last_y != 0 {
-                st.push_mouse(InputEvent::Rel {
-                    axis: ScrollAxis::Y,
-                    value: mouse.l_last_y,
-                });
-            }
-
-            let flags = mouse.us_button_flags;
-
-            if flags & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Left,
-                    value: 1,
-                });
-            }
-            if flags & RI_MOUSE_LEFT_BUTTON_UP != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Left,
-                    value: 0,
-                });
-            }
-            if flags & RI_MOUSE_RIGHT_BUTTON_DOWN != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Right,
-                    value: 1,
-                });
-            }
-            if flags & RI_MOUSE_RIGHT_BUTTON_UP != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Right,
-                    value: 0,
-                });
-            }
-            if flags & RI_MOUSE_MIDDLE_BUTTON_DOWN != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Middle,
-                    value: 1,
-                });
-            }
-            if flags & RI_MOUSE_MIDDLE_BUTTON_UP != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Middle,
-                    value: 0,
-                });
-            }
-            if flags & RI_MOUSE_BUTTON_4_DOWN != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Back,
-                    value: 1,
-                });
-            }
-            if flags & RI_MOUSE_BUTTON_4_UP != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Back,
-                    value: 0,
-                });
-            }
-            if flags & RI_MOUSE_BUTTON_5_DOWN != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Forward,
-                    value: 1,
-                });
-            }
-            if flags & RI_MOUSE_BUTTON_5_UP != 0 {
-                st.push_mouse(InputEvent::Key {
-                    key: ScrollKey::Forward,
-                    value: 0,
-                });
-            }
-
-            if flags & RI_MOUSE_WHEEL != 0 {
-                let delta = mouse.us_button_data as i16 as i32;
-                st.push_mouse(InputEvent::Rel {
-                    axis: ScrollAxis::WheelHiRes,
-                    value: delta,
-                });
-            }
-
-            if flags & RI_MOUSE_HWHEEL != 0 {
-                let delta = mouse.us_button_data as i16 as i32;
-                st.push_mouse(InputEvent::Rel {
-                    axis: ScrollAxis::HWheelHiRes,
-                    value: delta,
-                });
             }
         }
-
-        RIM_TYPEKEYBOARD => {
-            let kb = raw.data.keyboard;
-
-            let key = match kb.v_key as u32 {
-                0x5B => Some(ScrollKey::LeftMeta),
-                0x5C => Some(ScrollKey::RightMeta),
-                _ => None,
-            };
-
-            if let Some(key) = key {
-                let value = if (kb.flags & RI_KEY_BREAK) != 0 { 0 } else { 1 };
-                st.push_keyboard(InputEvent::Key { key, value });
-            }
-        }
-
-        _ => {}
+        std::thread::sleep(d);
     }
 }
+impl Drop for FrameTimer { fn drop(&mut self) { if !self.0.is_null() { unsafe { CloseHandle(self.0); } } } }
 
-unsafe fn raw_input_thread_main() {
-    let thread_id = GetCurrentThreadId();
-    let _ = RAW_THREAD_ID.set(thread_id);
-
-    let class_name = b"NimbusScrollRawInput\0";
-    let h_instance = GetModuleHandleA(ptr::null());
-
-    let wc = WNDCLASSA {
-        style: 0,
-        lpfn_wnd_proc: Some(raw_input_wnd_proc),
-        cb_cls_extra: 0,
-        cb_wnd_extra: 0,
-        h_instance,
-        h_icon: ptr::null_mut(),
-        h_cursor: ptr::null_mut(),
-        hbr_background: ptr::null_mut(),
-        lpsz_menu_name: ptr::null(),
-        lpsz_class_name: class_name.as_ptr(),
-    };
-
-    if RegisterClassA(&wc) == 0 {
-        return;
-    }
-
-    let hwnd = CreateWindowExA(
-        0,
-        class_name.as_ptr(),
-        class_name.as_ptr(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        HWND_MESSAGE,
-        ptr::null_mut(),
-        h_instance,
-        ptr::null_mut(),
-    );
-
-    if hwnd.is_null() {
-        return;
-    }
-
-    let devices = [
-        RAWINPUTDEVICE {
-            us_usage_page: 0x01,
-            us_usage: 0x02,
-            dw_flags: RIDEV_INPUTSINK,
-            hwnd_target: hwnd,
-        },
-        RAWINPUTDEVICE {
-            us_usage_page: 0x01,
-            us_usage: 0x06,
-            dw_flags: RIDEV_INPUTSINK,
-            hwnd_target: hwnd,
-        },
-    ];
-
-    if RegisterRawInputDevices(&devices[0], 2, mem::size_of::<RAWINPUTDEVICE>() as UINT) == 0 {
-        return;
-    }
-
-    let mut msg = MSG {
-        hwnd: ptr::null_mut(),
-        message: 0,
-        w_param: 0,
-        l_param: 0,
-        time: 0,
-        pt_x: 0,
-        pt_y: 0,
-        l_private: 0,
-    };
+fn ticker_loop() {
+    let timer = FrameTimer::new();
+    let wake = WAKE_EVENT.load(Ordering::Relaxed) as HANDLE;
+    let cfg = crate::engine::config();
+    let mut frame = Duration::from_secs_f64(1.0 / cfg.detected_hz() as f64);
+    let mut last_hz_check = Instant::now() - Duration::from_secs(10);
 
     loop {
-        let got = GetMessageA(&mut msg, ptr::null_mut(), 0, 0);
-        if got <= 0 {
-            break;
+        if crate::engine::should_exit() { break; }
+
+        let active = SCROLLER.lock().map(|s| s.is_active()).unwrap_or(false);
+        if !active {
+            unsafe { WaitForSingleObject(wake, 1000); }
+            continue;
         }
-        TranslateMessage(&msg);
-        DispatchMessageA(&msg);
+
+        if last_hz_check.elapsed() > Duration::from_secs(2) {
+            last_hz_check = Instant::now();
+            let hz = query_display_hz();
+            cfg.set_detected_hz(hz);
+            frame = Duration::from_secs_f64(1.0 / hz as f64);
+        }
+
+        timer.sleep(frame);
+
+        let params = cfg.params();
+        let now = now_ms();
+        let (v, h) = match SCROLLER.lock() {
+            Ok(mut sc) => (sc.vertical.tick(now, &params), sc.horizontal.tick(now, &params)),
+            Err(_) => (0, 0),
+        };
+        send_wheel(MOUSEEVENTF_WHEEL, v);
+        send_wheel(MOUSEEVENTF_HWHEEL, h);
     }
 }
 
-impl Backend for WindowsBackend {
-    type Mouse = WindowsMouseHandle;
-    type Keyboard = WindowsKeyboardHandle;
-    type Output = WindowsOutputHandle;
+pub(crate) fn start_engine() {
+    let _ = ENGINE_STARTED.get_or_init(|| {
+        let _ = now_ms();
+        unsafe {
+            let ev = CreateEventW(ptr::null_mut(), 0, 0, ptr::null());
+            WAKE_EVENT.store(ev as isize, Ordering::Relaxed);
+        }
 
-    fn list_mouse_devices() -> Result<Vec<MouseDeviceInfo>, Box<dyn Error>> {
-        list_mouse_devices_impl()
-    }
+        let _ = std::thread::Builder::new().name("niscroll-hook".into()).spawn(move || unsafe {
+            let _ = HOOK_THREAD_ID.set(GetCurrentThreadId());
+            // THREAD_PRIORITY_TIME_CRITICAL：钩子必须极快返回，否则系统会卸载它
+            let _ = SetThreadPriority(GetCurrentThread(), 15);
+            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), GetModuleHandleW(ptr::null()), 0);
+            if hook.is_null() { return; }
+            let mut msg: MSG = mem::zeroed();
+            while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let _ = UnhookWindowsHookEx(hook);
+        });
 
-    fn default_mouse_path() -> Result<Option<String>, Box<dyn Error>> {
-        default_mouse_path_impl()
-    }
+        let _ = std::thread::Builder::new().name("niscroll-ticker".into()).spawn(move || {
+            unsafe { let _ = SetThreadPriority(GetCurrentThread(), 2); }
+            ticker_loop();
+        });
+    });
+}
 
-    fn open_mouse_device(path: Option<&str>) -> Result<Self::Mouse, Box<dyn Error>> {
-        open_mouse_device_impl(path)
-    }
+#[repr(C)] #[derive(Clone, Copy)] struct POINT { x: LONG, y: LONG }
+#[repr(C)] #[derive(Clone, Copy)] struct RECT { l: LONG, t: LONG, r: LONG, b: LONG }
+#[repr(C)] #[derive(Clone, Copy)] struct MONITORINFOEXW { cb_size: DWORD, rc_monitor: RECT, rc_work: RECT, dw_flags: DWORD, sz_device: [u16; 32] }
+#[repr(C)] #[derive(Clone, Copy)] struct MSLLHOOKSTRUCT { pt: POINT, mouse_data: DWORD, flags: DWORD, time: DWORD, dw_extra_info: ULONG_PTR }
+#[repr(C)] #[derive(Clone, Copy)] struct MSG { hwnd: HWND, message: UINT, w_param: WPARAM, l_param: LPARAM, time: DWORD, pt_x: LONG, pt_y: LONG, l_private: DWORD }
+#[repr(C)] #[derive(Clone, Copy)] struct INPUT { type_: DWORD, input: INPUT_UNION }
+#[repr(C)] #[derive(Clone, Copy)] union INPUT_UNION { mi: ManuallyDrop<MOUSEINPUT>, ki: ManuallyDrop<KEYBDINPUT> }
+#[repr(C)] #[derive(Clone, Copy)] struct MOUSEINPUT { dx: LONG, dy: LONG, mouse_data: i32, dw_flags: DWORD, time: DWORD, dw_extra_info: ULONG_PTR }
+#[repr(C)] #[derive(Clone, Copy)] struct KEYBDINPUT { w_vk: WORD, w_scan: WORD, dw_flags: DWORD, time: DWORD, dw_extra_info: ULONG_PTR }
 
-    fn set_mouse_nonblocking(_mouse: &mut Self::Mouse) -> Result<(), Box<dyn Error>> {
-        Ok(())
-    }
-
-    fn grab_mouse(_mouse: &mut Self::Mouse) -> Result<(), Box<dyn Error>> {
-        Ok(())
-    }
-
-    fn open_keyboard_devices() -> Result<Vec<Self::Keyboard>, Box<dyn Error>> {
-        open_keyboard_devices_impl()
-    }
-
-    fn set_keyboard_nonblocking(_kb: &mut Self::Keyboard) -> Result<(), Box<dyn Error>> {
-        Ok(())
-    }
-
-    fn poll_mouse_events(_mouse: &mut Self::Mouse) -> Result<Vec<InputEvent>, Box<dyn Error>> {
-        Ok(poll_mouse_events_impl())
-    }
-
-    fn poll_keyboard_events(_kb: &mut Self::Keyboard) -> Result<Vec<InputEvent>, Box<dyn Error>> {
-        Ok(poll_keyboard_events_impl())
-    }
-
-    fn build_virtual_mouse() -> Result<Self::Output, Box<dyn Error>> {
-        build_virtual_mouse_impl()
-    }
-
-    fn reset_virtual_mouse_buttons(_out: &mut Self::Output) -> Result<(), Box<dyn Error>> {
-        reset_virtual_mouse_buttons_impl(_out)
-    }
-
-    fn emit_output(_out: &mut Self::Output, event: OutputEvent) -> Result<(), Box<dyn Error>> {
-        emit_output_impl(event);
-        Ok(())
-    }
-
-    fn active_window_signature() -> Option<String> {
-        active_window_signature_impl()
-    }
-
-    fn sleep(duration: Duration) {
-        std::thread::sleep(duration);
-    }
+#[link(name = "user32")] #[link(name = "kernel32")] #[link(name = "advapi32")]
+unsafe extern "system" {
+    fn EnumDisplaySettingsW(lpsz_device_name: *const u16, i_mode_num: DWORD, lp_dev_mode: *mut c_void) -> BOOL;
+    fn GetCursorPos(p: *mut POINT) -> BOOL;
+    fn MonitorFromPoint(pt: POINT, flags: DWORD) -> HANDLE;
+    fn GetMonitorInfoW(m: HANDLE, info: *mut MONITORINFOEXW) -> BOOL;
+    fn WindowFromPoint(pt: POINT) -> HWND;
+    fn GetAncestor(h: HWND, flags: UINT) -> HWND;
+    fn GetWindowThreadProcessId(h: HWND, pid: *mut DWORD) -> DWORD;
+    fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
+    fn GetClassNameW(h: HWND, buf: *mut u16, max: i32) -> i32;
+    fn GetDesktopWindow() -> HWND;
+    fn GetCurrentProcess() -> HANDLE;
+    fn OpenProcessToken(p: HANDLE, access: DWORD, token: *mut HANDLE) -> BOOL;
+    fn GetTokenInformation(t: HANDLE, class: i32, info: *mut c_void, len: DWORD, ret: *mut DWORD) -> BOOL;
+    fn QueryFullProcessImageNameW(h: HANDLE, flags: DWORD, name: *mut u16, size: *mut DWORD) -> BOOL;
+    fn PostThreadMessageW(id: DWORD, msg: UINT, wp: WPARAM, lp: LPARAM) -> BOOL;
+    fn GetCurrentThreadId() -> DWORD; fn GetCurrentThread() -> HANDLE; fn SetThreadPriority(h: HANDLE, p: i32) -> BOOL;
+    fn GetModuleHandleW(name: *const u16) -> HANDLE;
+    fn GetAsyncKeyState(vk: i32) -> i16;
+    fn SetWindowsHookExW(id: i32, lpfn: Option<unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT>, hmod: HANDLE, tid: DWORD) -> HHOOK;
+    fn CallNextHookEx(hhk: HHOOK, nc: i32, wp: WPARAM, lp: LPARAM) -> LRESULT; fn UnhookWindowsHookEx(hhk: HHOOK) -> BOOL;
+    fn SendInput(c: UINT, p: *const INPUT, cb: i32) -> UINT; fn DispatchMessageW(m: *const MSG) -> isize;
+    fn GetMessageW(m: *mut MSG, h: HWND, min: UINT, max: UINT) -> i32; fn TranslateMessage(m: *const MSG) -> i32;
+    fn CreateWaitableTimerExW(a: *mut c_void, n: *const u16, f: DWORD, acc: DWORD) -> HANDLE;
+    fn SetWaitableTimer(h: HANDLE, due: *const i64, p: LONG, cb: Option<unsafe extern "system" fn(*mut c_void, DWORD, DWORD)>, arg: *mut c_void, res: BOOL) -> BOOL;
+    fn CreateEventW(a: *mut c_void, manual: BOOL, initial: BOOL, name: *const u16) -> HANDLE;
+    fn SetEvent(h: HANDLE) -> BOOL;
+    fn WaitForSingleObject(h: HANDLE, ms: DWORD) -> DWORD; fn CloseHandle(h: HANDLE) -> BOOL;
 }

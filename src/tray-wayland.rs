@@ -10,7 +10,7 @@ struct NimbusTray {
 
 impl ksni::Tray for NimbusTray {
     fn id(&self) -> String {
-        "NimbusScroll".into()
+        "NiScroll".into()
     }
 
     fn icon_name(&self) -> String {
@@ -18,7 +18,7 @@ impl ksni::Tray for NimbusTray {
     }
 
     fn title(&self) -> String {
-        "NimbusScroll".into()
+        "NiScroll".into()
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {

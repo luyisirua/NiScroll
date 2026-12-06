@@ -1,0 +1,14 @@
+smooth_enabled=true
+is_zh=true
+step_px=120
+animation_ms=360
+accel_delta_ms=70
+accel_max=7
+tail_head_ratio=3
+easing=true
+shift_horizontal=true
+horizontal_smooth=true
+reverse=false
+excluded_apps=
+included_apps=
+builtin_exclusions=true
