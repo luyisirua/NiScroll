@@ -1,27 +1,17 @@
-#![cfg_attr(
-    all(target_os = "windows", not(debug_assertions)),
-    windows_subsystem = "windows"
-)]
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![allow(non_snake_case, non_camel_case_types, dead_code)]
 
-mod app;
-mod scroller;
-mod engine;
-mod tray;
+#[cfg(not(target_os = "windows"))]
+compile_error!("NiScroll currently supports Windows only.");
 
-#[cfg(target_os = "windows")]
+mod app;
+mod engine;
+mod scroller;
+mod tray;
 mod windows;
 
-#[cfg(target_os = "linux")]
-mod wayland;
-
-#[cfg(target_os = "windows")]
 #[path = "tray-windows.rs"]
 mod tray_windows;
-
-#[cfg(target_os = "linux")]
-#[path = "tray-wayland.rs"]
-mod tray_wayland;
 
 fn main() {
     let _ = app::run();
