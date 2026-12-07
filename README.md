@@ -24,13 +24,13 @@ System-wide smooth mouse wheel scrolling for Windows and macOS, modeled after Sm
 ### 安装
 
 **Windows**
-1. 到 [Releases](https://github.com/luyisirua/NiScroll/releases) 下载 `NiScroll-windows-x64.zip`
-2. 解压后运行 `NiScroll.exe`，程序会常驻系统托盘
+1. 到 [Releases](https://github.com/luyisirua/NiScroll/releases) 下载 `NiScroll-windows-x64.exe`
+2. 直接运行，程序会常驻系统托盘
 3. 点击托盘图标打开菜单，选择“设置”调整参数
 
 **macOS**
-1. 下载对应架构的包（Apple Silicon 选 `arm64`，Intel 选 `x64`）或从源码构建
-2. 运行后首次会提示授予“辅助功能”权限（系统设置 -> 隐私与安全性 -> 辅助功能），授权后自动生效，无需重启
+1. 到 [Releases](https://github.com/luyisirua/NiScroll/releases) 下载对应架构的 `.dmg`（Apple Silicon 选 `NiScroll-macos-arm64.dmg`，Intel 选 `NiScroll-macos-x64.dmg`）
+2. 打开 `.dmg` 并将 `NiScroll.app` 拖入应用程序；首次运行会提示授予“辅助功能”权限（系统设置 -> 隐私与安全性 -> 辅助功能），授权后自动生效，无需重启
 3. 程序常驻顶部菜单栏，点击图标打开设置
 
 系统要求：Windows 10 / 11（64 位）或 macOS 11+。
@@ -101,13 +101,13 @@ MIT，见 [LICENSE](LICENSE)。
 ### Install
 
 **Windows**
-1. Download `NiScroll-windows-x64.zip` from [Releases](https://github.com/luyisirua/NiScroll/releases)
-2. Extract it and run `NiScroll.exe`; it stays in the system tray
+1. Download `NiScroll-windows-x64.exe` from [Releases](https://github.com/luyisirua/NiScroll/releases)
+2. Run it directly; it stays in the system tray
 3. Open the tray menu and choose Settings to tune the parameters
 
 **macOS**
-1. Download the build for your architecture (`arm64` for Apple Silicon, `x64` for Intel) or build from source
-2. On first launch, grant Accessibility permission in System Settings -> Privacy & Security -> Accessibility; scrolling takes effect automatically without restarting
+1. Download the `.dmg` for your architecture from [Releases](https://github.com/luyisirua/NiScroll/releases) (`NiScroll-macos-arm64.dmg` for Apple Silicon, `NiScroll-macos-x64.dmg` for Intel)
+2. Open the `.dmg` and drag `NiScroll.app` to Applications; on first launch, grant Accessibility permission in System Settings -> Privacy & Security -> Accessibility (takes effect automatically without restarting)
 3. The app stays in the menu bar; click its icon to open Settings
 
 Requires Windows 10 / 11 (64-bit) or macOS 11+.
