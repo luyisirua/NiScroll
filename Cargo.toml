@@ -2,7 +2,7 @@
 name = "NiScroll"
 version = "1.1.0"
 edition = "2021"
-description = "System-wide smooth mouse wheel scrolling for Windows, modeled after SmoothScroll"
+description = "System-wide smooth mouse wheel scrolling for Windows and macOS, modeled after SmoothScroll"
 license = "MIT"
 
 [dependencies]

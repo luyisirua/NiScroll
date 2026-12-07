@@ -1,7 +1,7 @@
 # NiScroll
 
-Windows 全局鼠标滚轮平滑滚动工具，手感参考 [SmoothScroll](https://github.com/gblazex/smoothscroll)。
-System-wide smooth mouse wheel scrolling for Windows, modeled after SmoothScroll.
+Windows / macOS 全局鼠标滚轮平滑滚动工具，手感参考 [SmoothScroll](https://github.com/gblazex/smoothscroll)。
+System-wide smooth mouse wheel scrolling for Windows and macOS, modeled after SmoothScroll.
 
 [中文](#中文) | [English](#english)
 
@@ -23,11 +23,17 @@ System-wide smooth mouse wheel scrolling for Windows, modeled after SmoothScroll
 
 ### 安装
 
+**Windows**
 1. 到 [Releases](https://github.com/luyisirua/NiScroll/releases) 下载 `NiScroll-windows-x64.zip`
 2. 解压后运行 `NiScroll.exe`，程序会常驻系统托盘
 3. 点击托盘图标打开菜单，选择“设置”调整参数
 
-系统要求：Windows 10 / 11，64 位。
+**macOS**
+1. 下载对应架构的包（Apple Silicon 选 `arm64`，Intel 选 `x64`）或从源码构建
+2. 运行后首次会提示授予“辅助功能”权限（系统设置 -> 隐私与安全性 -> 辅助功能），授权后自动生效，无需重启
+3. 程序常驻顶部菜单栏，点击图标打开设置
+
+系统要求：Windows 10 / 11（64 位）或 macOS 11+。
 
 ### 默认参数
 
@@ -50,7 +56,10 @@ System-wide smooth mouse wheel scrolling for Windows, modeled after SmoothScroll
 
 ### 配置文件
 
-设置保存在 `%USERPROFILE%\Documents\NiScroll\config.txt`，为简单的 `key=value` 文本。
+- Windows：`%USERPROFILE%\Documents\NiScroll\config.txt`
+- macOS：`~/Library/Application Support/NiScroll/config.txt`
+
+均为简单的 `key=value` 文本。
 
 ### 从源码构建
 
@@ -65,7 +74,9 @@ cargo test
 
 ### 工作原理
 
-通过低级鼠标钩子拦截滚轮消息，按 SmoothScroll 的算法把一格滚轮展开为按帧输出的小增量，再用 `SendInput` 注入。动画核心见 `src/scroller.rs`，Windows 钩子见 `src/windows.rs`。
+- Windows：通过低级鼠标钩子（`WH_MOUSE_LL`）拦截滚轮消息，按 SmoothScroll 的算法展开为按帧输出的小增量，再用 `SendInput` 注入（见 `src/windows.rs`）
+- macOS：通过 `CGEventTap` 拦截离散鼠标滚轮事件（自动放行触控板和 Magic Mouse 的连续事件），按帧通过 `CGEventCreateScrollWheelEvent2` 以像素模式注入（见 `src/macos.rs`）
+- 平台无关的动画核心见 `src/scroller.rs`。
 
 ### 许可证
 
@@ -89,11 +100,17 @@ MIT，见 [LICENSE](LICENSE)。
 
 ### Install
 
+**Windows**
 1. Download `NiScroll-windows-x64.zip` from [Releases](https://github.com/luyisirua/NiScroll/releases)
 2. Extract it and run `NiScroll.exe`; it stays in the system tray
 3. Open the tray menu and choose Settings to tune the parameters
 
-Requires Windows 10 / 11, 64-bit.
+**macOS**
+1. Download the build for your architecture (`arm64` for Apple Silicon, `x64` for Intel) or build from source
+2. On first launch, grant Accessibility permission in System Settings -> Privacy & Security -> Accessibility; scrolling takes effect automatically without restarting
+3. The app stays in the menu bar; click its icon to open Settings
+
+Requires Windows 10 / 11 (64-bit) or macOS 11+.
 
 ### Defaults
 
@@ -116,7 +133,10 @@ Some apps (e.g. PDF readers in single-page mode, image viewers) treat every whee
 
 ### Configuration
 
-Settings are stored in `%USERPROFILE%\Documents\NiScroll\config.txt` as plain `key=value` lines.
+- Windows: `%USERPROFILE%\Documents\NiScroll\config.txt`
+- macOS: `~/Library/Application Support/NiScroll/config.txt`
+
+Both use plain `key=value` lines.
 
 ### Build from source
 
@@ -131,7 +151,9 @@ The binary is `target/release/NiScroll.exe`. `resources/app.res` is the icon res
 
 ### How it works
 
-A low-level mouse hook intercepts wheel messages. The SmoothScroll algorithm expands each notch into per-frame increments, which are injected with `SendInput`. See `src/scroller.rs` for the animation core and `src/windows.rs` for the hook.
+- Windows: a low-level mouse hook (`WH_MOUSE_LL`) intercepts wheel messages and injects per-frame increments with `SendInput` (`src/windows.rs`)
+- macOS: a `CGEventTap` intercepts discrete mouse wheel events (passing trackpad and Magic Mouse continuous events through) and posts pixel scroll events with `CGEventCreateScrollWheelEvent2` (`src/macos.rs`)
+- Shared animation core: `src/scroller.rs`.
 
 ### License
 

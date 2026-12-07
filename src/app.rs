@@ -10,6 +10,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 
     #[cfg(target_os = "windows")]
     crate::windows::start_engine();
+    #[cfg(target_os = "macos")]
+    crate::macos::start_engine();
 
     let settings = SettingsWindow::new()?;
     let about = AboutWindow::new()?;
@@ -29,7 +31,14 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
             let _ = weak.upgrade_in_event_loop(move |win| crate::tray::sync_settings(&win, &c));
         });
     }
-    { settings.on_auto_start_changed(move |v| { #[cfg(target_os = "windows")] crate::windows::set_autostart_enabled(v); }); }
+    {
+        settings.on_auto_start_changed(move |v| {
+            #[cfg(target_os = "windows")]
+            crate::windows::set_autostart_enabled(v);
+            #[cfg(target_os = "macos")]
+            crate::macos::set_autostart_enabled(v);
+        });
+    }
 
     macro_rules! bind {
         ($cb:ident, |$s:ident, $v:ident| $body:expr) => {{
@@ -64,5 +73,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     engine::request_exit();
     #[cfg(target_os = "windows")]
     crate::windows::request_exit();
+    #[cfg(target_os = "macos")]
+    crate::macos::request_exit();
     Ok(())
 }

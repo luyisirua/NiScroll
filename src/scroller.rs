@@ -79,8 +79,13 @@ pub(crate) struct Axis {
 impl Axis {
     pub const DEFAULT: Axis = Axis { queue: Vec::new(), direction: 0, last_input_ms: None, carry: 0.0 };
 
-    /// `notches`：带符号的滚轮格数（delta / 120）。
+    /// `notches`：带符号的滚轮格数（Windows 为 delta / 120）。使用默认 Windows 换算系数。
     pub fn push(&mut self, notches: f64, now_ms: f64, p: &Params) {
+        self.push_scaled(notches, now_ms, p, UNITS_PER_PX);
+    }
+
+    /// `units_per_px`：输出单位与像素的换算系数（Windows 为 1.2，macOS pixel 模式为 1.0）。
+    pub fn push_scaled(&mut self, notches: f64, now_ms: f64, p: &Params, units_per_px: f64) {
         if notches == 0.0 || !notches.is_finite() {
             return;
         }
@@ -92,7 +97,7 @@ impl Axis {
             self.direction = dir;
         }
 
-        let mut amount = notches * p.step_px * UNITS_PER_PX;
+        let mut amount = notches * p.step_px * units_per_px;
 
         if p.accel_max > 1.0 {
             if let Some(last) = self.last_input_ms {

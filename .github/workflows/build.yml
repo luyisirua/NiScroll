@@ -1,0 +1,87 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+      - run: cargo build --release
+      - name: Package zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/NiScroll.exe dist/
+          Copy-Item LICENSE dist/
+          Compress-Archive -Path dist/NiScroll.exe,dist/LICENSE -DestinationPath dist/NiScroll-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NiScroll-windows-x64
+          path: dist/NiScroll-windows-x64.zip
+
+  macos:
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            artifact: NiScroll-macos-arm64
+          - target: x86_64-apple-darwin
+            artifact: NiScroll-macos-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Run tests (host)
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: cargo test
+      - name: Build release
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package .app bundle
+        run: |
+          APP="dist/NiScroll.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/NiScroll" "$APP/Contents/MacOS/NiScroll"
+          cp LICENSE dist/
+          cat > "$APP/Contents/Info.plist" << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key>
+            <string>NiScroll</string>
+            <key>CFBundleDisplayName</key>
+            <string>NiScroll</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.niscroll.app</string>
+            <key>CFBundleVersion</key>
+            <string>1.1.0</string>
+            <key>CFBundleShortVersionString</key>
+            <string>1.1.0</string>
+            <key>CFBundleExecutable</key>
+            <string>NiScroll</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>11.0</string>
+            <key>LSUIElement</key>
+            <true/>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+          </dict>
+          </plist>
+          EOF
+          (cd dist && zip -r "${{ matrix.artifact }}.zip" NiScroll.app LICENSE)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}.zip

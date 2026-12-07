@@ -63,6 +63,7 @@ export component SettingsWindow inherits Window {
     background: #f5f6f8;
 
     in-out property <bool> is_zh: true;
+    in-out property <bool> is_macos: false;
     in-out property <bool> smooth_enabled: true;
     in-out property <bool> auto_start: false;
     in-out property <float> step_px: 100;
@@ -146,7 +147,7 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { root.smooth_enabled_changed(v); }
                 }
                 OptionRow {
-                    label: root.is_zh ? "开机自动启动" : "Start with Windows";
+                    label: root.is_zh ? "开机自动启动" : (root.is_macos ? "Start at login" : "Start with Windows");
                     checked <=> root.auto_start;
                     toggled(v) => { root.auto_start_changed(v); }
                 }
@@ -224,14 +225,16 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { root.builtin_exclusions_changed(v); }
                 }
                 Text {
-                    text: root.is_zh ? "额外排除的程序（逗号分隔；可写 程序名:窗口类名）" : "Extra excluded apps (comma separated; exe or exe:windowclass)";
+                    text: root.is_macos
+                        ? (root.is_zh ? "额外排除的程序（逗号分隔，如 Preview, Skim）" : "Extra excluded apps (comma separated, e.g. Preview, Skim)")
+                        : (root.is_zh ? "额外排除的程序（逗号分隔；可写 程序名:窗口类名）" : "Extra excluded apps (comma separated; exe or exe:windowclass)");
                     font-size: 12px;
                     color: #57606a;
                 }
                 LineEdit {
                     height: 28px;
                     text: root.excluded_apps;
-                    placeholder-text: "game.exe, photoshop.exe";
+                    placeholder-text: root.is_macos ? "Preview, Skim" : "game.exe, photoshop.exe";
                     accepted(t) => { root.excluded_apps = t; root.excluded_apps_changed(t); }
                     edited(t) => { root.excluded_apps = t; root.excluded_apps_changed(t); }
                 }
@@ -259,6 +262,7 @@ export component AboutWindow inherits Window {
     height: 170px;
     background: #ffffff;
     in-out property <bool> is_zh: true;
+    in-out property <bool> is_macos: false;
     in-out property <string> version: "v1.0.0";
     callback request_close(); callback open_github(); callback open_telegram();
     VerticalBox {

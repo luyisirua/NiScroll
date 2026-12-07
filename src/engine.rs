@@ -46,8 +46,9 @@ pub(crate) struct Settings {
     pub builtin_exclusions: bool,
 }
 
-/// 内置排除名单：这些程序把每条 WM_MOUSEWHEEL 当成一次“翻页/切图/固定步进”，
+/// 内置排除名单：这些程序把每条滚轮消息当成一次“翻页/切图/固定步进”，
 /// 不按 delta 比例累加，拆分后的小增量会被放大成几十次翻页。原样放行最符合用户预期。
+#[cfg(target_os = "windows")]
 pub(crate) const BUILTIN_EXCLUSIONS: &[&str] = &[
     // PDF / 电子书阅读器
     "sumatrapdf.exe",
@@ -75,6 +76,27 @@ pub(crate) const BUILTIN_EXCLUSIONS: &[&str] = &[
     "microsoft.photos.exe",
     // 远程桌面：远端会自行处理，拆分只会放大网络消息量
     "mstsc.exe",
+];
+
+#[cfg(target_os = "macos")]
+pub(crate) const BUILTIN_EXCLUSIONS: &[&str] = &[
+    // PDF / 电子书阅读器
+    "preview",
+    "skim",
+    "adobe acrobat",
+    "adobe reader",
+    "adobeacrobat",
+    "foxit pdf reader",
+    "foxit pdf editor",
+    // 看图软件
+    "xee",
+    "phoenix slides",
+    "xnviewmp",
+    "qview",
+    "lilyview",
+    // 远程桌面
+    "microsoft remote desktop",
+    "windows app",
 ];
 
 impl Default for Settings {
@@ -123,8 +145,13 @@ fn normalize_rule(raw: &str) -> Option<String> {
     if name.is_empty() {
         return None;
     }
+    #[cfg(target_os = "windows")]
     if !name.contains('.') {
         name.push_str(".exe");
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(stripped) = name.strip_suffix(".app") {
+        name = stripped.to_string();
     }
     Some(match class {
         Some(c) => format!("{name}:{c}"),
@@ -289,7 +316,14 @@ impl ScrollConfig {
     }
 
     fn config_path() -> Option<PathBuf> {
-        Some(PathBuf::from(env::var_os("USERPROFILE")?).join("Documents").join("NiScroll").join("config.txt"))
+        #[cfg(target_os = "windows")]
+        {
+            Some(PathBuf::from(env::var_os("USERPROFILE")?).join("Documents").join("NiScroll").join("config.txt"))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Some(PathBuf::from(env::var_os("HOME")?).join("Library").join("Application Support").join("NiScroll").join("config.txt"))
+        }
     }
 
     fn save_to_disk(&self) {
@@ -365,11 +399,22 @@ mod tests {
         let mut s = Settings::default();
         s.step_px = 150.0;
         s.reverse = true;
-        s.excluded_apps = parse_app_list("Game, C:\\x\\Foo.EXE; bar.exe");
-        let t = Settings::from_text(&s.to_text());
-        assert_eq!(t.step_px, 150.0);
-        assert!(t.reverse);
-        assert_eq!(t.excluded_apps, vec!["game.exe", "foo.exe", "bar.exe"]);
+        #[cfg(target_os = "windows")]
+        {
+            s.excluded_apps = parse_app_list("Game, C:\\x\\Foo.EXE; bar.exe");
+            let t = Settings::from_text(&s.to_text());
+            assert_eq!(t.step_px, 150.0);
+            assert!(t.reverse);
+            assert_eq!(t.excluded_apps, vec!["game.exe", "foo.exe", "bar.exe"]);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            s.excluded_apps = parse_app_list("Preview.app, /Applications/Skim.app; Firefox");
+            let t = Settings::from_text(&s.to_text());
+            assert_eq!(t.step_px, 150.0);
+            assert!(t.reverse);
+            assert_eq!(t.excluded_apps, vec!["preview", "skim", "firefox"]);
+        }
     }
 
     #[test]
@@ -383,26 +428,32 @@ mod tests {
     #[test]
     fn class_rules_and_builtin() {
         let mut s = Settings::default();
-        assert!(s.is_excluded("sumatrapdf.exe", &[]));
+        let sample = BUILTIN_EXCLUSIONS[0];
+        assert!(s.is_excluded(sample, &[]));
         s.excluded_apps = parse_app_list("Foo:MyView");
-        assert_eq!(s.excluded_apps, vec!["foo.exe:myview"]);
-        assert!(s.is_excluded("foo.exe", &["other".into(), "myview".into()]));
-        assert!(!s.is_excluded("foo.exe", &["other".into()]));
+        #[cfg(target_os = "windows")]
+        let expected_app = "foo.exe";
+        #[cfg(target_os = "macos")]
+        let expected_app = "foo";
+        assert_eq!(s.excluded_apps, vec![format!("{expected_app}:myview")]);
+        assert!(s.is_excluded(expected_app, &["other".into(), "myview".into()]));
+        assert!(!s.is_excluded(expected_app, &["other".into()]));
         s.builtin_exclusions = false;
-        assert!(!s.is_excluded("sumatrapdf.exe", &[]));
+        assert!(!s.is_excluded(sample, &[]));
     }
 
     #[test]
     fn toggle_overrides_builtin() {
         let mut s = Settings::default();
-        assert!(!s.toggle_app("SumatraPDF.exe"));
-        assert_eq!(s.included_apps, vec!["sumatrapdf.exe"]);
-        assert!(!s.is_excluded("sumatrapdf.exe", &[]));
-        assert!(s.toggle_app("sumatrapdf.exe"));
+        let sample = BUILTIN_EXCLUSIONS[0];
+        assert!(!s.toggle_app(&sample.to_uppercase()));
+        assert_eq!(s.included_apps, vec![sample]);
+        assert!(!s.is_excluded(sample, &[]));
+        assert!(s.toggle_app(sample));
         assert!(s.included_apps.is_empty() && s.excluded_apps.is_empty());
-        assert!(s.toggle_app("chrome.exe"));
-        assert_eq!(s.excluded_apps, vec!["chrome.exe"]);
-        assert!(!s.toggle_app("chrome.exe"));
+        assert!(s.toggle_app("chrome"));
+        assert_eq!(s.excluded_apps, vec!["chrome"]);
+        assert!(!s.toggle_app("chrome"));
         assert!(s.excluded_apps.is_empty());
     }
 }

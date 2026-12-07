@@ -40,8 +40,17 @@ pub(crate) fn sync_settings(win: &SettingsWindow, cfg: &ScrollConfig) {
     win.set_builtin_exclusions(s.builtin_exclusions);
     #[cfg(target_os = "windows")]
     {
+        win.set_is_macos(false);
         win.set_auto_start(crate::windows::is_autostart_enabled());
         let hz = crate::windows::query_display_hz();
+        cfg.set_detected_hz(hz);
+        win.set_refresh_info(format!("{} Hz", hz).into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        win.set_is_macos(true);
+        win.set_auto_start(crate::macos::is_autostart_enabled());
+        let hz = crate::macos::query_display_hz();
         cfg.set_detected_hz(hz);
         win.set_refresh_info(format!("{} Hz", hz).into());
     }
@@ -50,6 +59,8 @@ pub(crate) fn sync_settings(win: &SettingsWindow, cfg: &ScrollConfig) {
 pub(crate) fn start(ui: UiHandles) -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "windows")]
     return crate::tray_windows::start(ui);
+    #[cfg(target_os = "macos")]
+    return crate::tray_macos::start(ui);
     #[allow(unreachable_code)]
     Ok(())
 }
