@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 slint = "1.15.1"
-tray-icon = "0.14"
+tray-icon = "0.22"
 
 [build-dependencies]
 slint-build = "1.15.1"

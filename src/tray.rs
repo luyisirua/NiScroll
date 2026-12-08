@@ -35,9 +35,13 @@ pub(crate) fn sync_settings(win: &SettingsWindow, cfg: &ScrollConfig) {
     win.set_easing(s.easing);
     win.set_shift_horizontal(s.shift_horizontal);
     win.set_horizontal_smooth(s.horizontal_smooth);
-    win.set_reverse(s.reverse);
+    win.set_reverse_vertical(s.reverse_vertical);
+    win.set_reverse_horizontal(s.reverse_horizontal);
+    win.set_reverse_trackpad(s.reverse_trackpad);
+    win.set_reverse_mouse(s.reverse_mouse);
     win.set_excluded_apps(s.excluded_text().into());
     win.set_builtin_exclusions(s.builtin_exclusions);
+    win.set_launchpad_smooth(s.is_launchpad_smooth());
     #[cfg(target_os = "windows")]
     {
         win.set_is_macos(false);

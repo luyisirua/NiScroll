@@ -18,9 +18,9 @@ pub(crate) mod defaults {
 }
 
 pub(crate) mod limits {
-    pub const STEP_PX: (f64, f64) = (10.0, 1000.0);
-    pub const ANIMATION_MS: (f64, f64) = (50.0, 2000.0);
-    pub const ACCEL_DELTA_MS: (f64, f64) = (5.0, 500.0);
+    pub const STEP_PX: (f64, f64) = (10.0, 500.0);
+    pub const ANIMATION_MS: (f64, f64) = (50.0, 1500.0);
+    pub const ACCEL_DELTA_MS: (f64, f64) = (5.0, 300.0);
     pub const ACCEL_MAX: (f64, f64) = (1.0, 20.0);
     pub const TAIL_HEAD_RATIO: (f64, f64) = (0.0, 10.0);
 }
@@ -37,7 +37,14 @@ pub(crate) struct Settings {
     pub easing: bool,
     pub shift_horizontal: bool,
     pub horizontal_smooth: bool,
-    pub reverse: bool,
+    /// 翻转垂直滚动
+    pub reverse_vertical: bool,
+    /// 翻转水平滚动
+    pub reverse_horizontal: bool,
+    /// 翻转触摸板
+    pub reverse_trackpad: bool,
+    /// 翻转鼠标
+    pub reverse_mouse: bool,
     /// 用户排除规则：`进程名` 或 `进程名:窗口类名`（均为小写），命中时原样放行滚轮
     pub excluded_apps: Vec<String>,
     /// 强制平滑：用于覆盖内置排除名单
@@ -97,6 +104,9 @@ pub(crate) const BUILTIN_EXCLUSIONS: &[&str] = &[
     // 远程桌面
     "microsoft remote desktop",
     "windows app",
+    // 启动台 / 程序坞（翻页式滚动）
+    "launchpad",
+    "dock",
 ];
 
 impl Default for Settings {
@@ -112,7 +122,10 @@ impl Default for Settings {
             easing: true,
             shift_horizontal: true,
             horizontal_smooth: true,
-            reverse: false,
+            reverse_vertical: cfg!(target_os = "macos"),
+            reverse_horizontal: false,
+            reverse_trackpad: false,
+            reverse_mouse: cfg!(target_os = "macos"),
             excluded_apps: Vec::new(),
             included_apps: Vec::new(),
             builtin_exclusions: true,
@@ -150,8 +163,15 @@ fn normalize_rule(raw: &str) -> Option<String> {
         name.push_str(".exe");
     }
     #[cfg(target_os = "macos")]
-    if let Some(stripped) = name.strip_suffix(".app") {
-        name = stripped.to_string();
+    {
+        if let Some(stripped) = name.strip_suffix(".app") {
+            name = stripped.to_string();
+        }
+        if name == "启动台" {
+            name = "launchpad".to_string();
+        } else if name == "程序坞" {
+            name = "dock".to_string();
+        }
     }
     Some(match class {
         Some(c) => format!("{name}:{c}"),
@@ -235,6 +255,37 @@ impl Settings {
         self.excluded_apps.join(", ")
     }
 
+    pub fn is_launchpad_smooth(&self) -> bool {
+        !self.is_excluded("launchpad", &[])
+    }
+
+    pub fn set_launchpad_smooth(&mut self, smooth: bool) {
+        if smooth {
+            self.excluded_apps.retain(|r| r != "launchpad" && r != "dock");
+            if self.is_excluded("launchpad", &[]) && !self.included_apps.iter().any(|r| r == "launchpad") {
+                self.included_apps.push("launchpad".to_string());
+            }
+        } else {
+            self.included_apps.retain(|r| r != "launchpad" && r != "dock");
+            if !self.is_excluded("launchpad", &[]) && !self.excluded_apps.iter().any(|r| r == "launchpad") {
+                self.excluded_apps.push("launchpad".to_string());
+            }
+        }
+    }
+
+    /// 返回当前设备是否需要翻转 `(垂直, 水平)`
+    pub fn should_reverse(&self, is_trackpad: bool) -> (bool, bool) {
+        let device_match = if is_trackpad {
+            self.reverse_trackpad
+        } else {
+            self.reverse_mouse
+        };
+        if !device_match {
+            return (false, false);
+        }
+        (self.reverse_vertical, self.reverse_horizontal)
+    }
+
     fn apply_kv(&mut self, k: &str, v: &str) {
         let num = || v.trim().parse::<f64>().ok();
         match k.trim() {
@@ -248,7 +299,19 @@ impl Settings {
             "easing" => self.easing = parse_bool(v),
             "shift_horizontal" => self.shift_horizontal = parse_bool(v),
             "horizontal_smooth" => self.horizontal_smooth = parse_bool(v),
-            "reverse" => self.reverse = parse_bool(v),
+            // 兼容旧配置中的 reverse 字段
+            "reverse" => {
+                let on = parse_bool(v);
+                self.reverse_vertical = on;
+                self.reverse_mouse = on;
+                if !on {
+                    self.reverse_horizontal = false;
+                }
+            }
+            "reverse_vertical" => self.reverse_vertical = parse_bool(v),
+            "reverse_horizontal" => self.reverse_horizontal = parse_bool(v),
+            "reverse_trackpad" => self.reverse_trackpad = parse_bool(v),
+            "reverse_mouse" => self.reverse_mouse = parse_bool(v),
             "excluded_apps" => self.excluded_apps = parse_app_list(v),
             "included_apps" => self.included_apps = parse_app_list(v),
             "builtin_exclusions" => self.builtin_exclusions = parse_bool(v),
@@ -273,7 +336,7 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "smooth_enabled={}\nis_zh={}\nstep_px={}\nanimation_ms={}\naccel_delta_ms={}\naccel_max={}\ntail_head_ratio={}\neasing={}\nshift_horizontal={}\nhorizontal_smooth={}\nreverse={}\nexcluded_apps={}\nincluded_apps={}\nbuiltin_exclusions={}\n",
+            "smooth_enabled={}\nis_zh={}\nstep_px={}\nanimation_ms={}\naccel_delta_ms={}\naccel_max={}\ntail_head_ratio={}\neasing={}\nshift_horizontal={}\nhorizontal_smooth={}\nreverse_vertical={}\nreverse_horizontal={}\nreverse_trackpad={}\nreverse_mouse={}\nexcluded_apps={}\nincluded_apps={}\nbuiltin_exclusions={}\n",
             self.smooth_enabled,
             self.is_zh,
             self.step_px,
@@ -284,7 +347,10 @@ impl Settings {
             self.easing,
             self.shift_horizontal,
             self.horizontal_smooth,
-            self.reverse,
+            self.reverse_vertical,
+            self.reverse_horizontal,
+            self.reverse_trackpad,
+            self.reverse_mouse,
             self.excluded_apps.join(","),
             self.included_apps.join(","),
             self.builtin_exclusions,
@@ -398,23 +464,64 @@ mod tests {
     fn roundtrip() {
         let mut s = Settings::default();
         s.step_px = 150.0;
-        s.reverse = true;
+        s.reverse_vertical = true;
+        s.reverse_horizontal = true;
+        s.reverse_trackpad = true;
+        s.reverse_mouse = false;
         #[cfg(target_os = "windows")]
         {
             s.excluded_apps = parse_app_list("Game, C:\\x\\Foo.EXE; bar.exe");
             let t = Settings::from_text(&s.to_text());
             assert_eq!(t.step_px, 150.0);
-            assert!(t.reverse);
+            assert!(t.reverse_vertical && t.reverse_horizontal && t.reverse_trackpad && !t.reverse_mouse);
             assert_eq!(t.excluded_apps, vec!["game.exe", "foo.exe", "bar.exe"]);
         }
         #[cfg(target_os = "macos")]
         {
-            s.excluded_apps = parse_app_list("Preview.app, /Applications/Skim.app; Firefox");
+            s.excluded_apps = parse_app_list("Preview.app, /Applications/Skim.app; Firefox, 启动台");
             let t = Settings::from_text(&s.to_text());
             assert_eq!(t.step_px, 150.0);
-            assert!(t.reverse);
-            assert_eq!(t.excluded_apps, vec!["preview", "skim", "firefox"]);
+            assert!(t.reverse_vertical && t.reverse_horizontal && t.reverse_trackpad && !t.reverse_mouse);
+            assert_eq!(t.excluded_apps, vec!["preview", "skim", "firefox", "launchpad"]);
         }
+    }
+
+    #[test]
+    fn scroll_reverser_matrix() {
+        let mut s = Settings::default();
+        s.reverse_vertical = true;
+        s.reverse_horizontal = false;
+        s.reverse_trackpad = false;
+        s.reverse_mouse = true;
+
+        assert_eq!(s.should_reverse(false), (true, false));
+        assert_eq!(s.should_reverse(true), (false, false));
+
+        s.reverse_trackpad = true;
+        s.reverse_horizontal = true;
+        assert_eq!(s.should_reverse(true), (true, true));
+
+        // 全部取消勾选即不启用
+        s.reverse_vertical = false;
+        s.reverse_horizontal = false;
+        assert_eq!(s.should_reverse(false), (false, false));
+        assert_eq!(s.should_reverse(true), (false, false));
+
+        let legacy = Settings::from_text("reverse=true\n");
+        assert!(legacy.reverse_vertical && legacy.reverse_mouse);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn launchpad_smooth_toggle() {
+        let mut s = Settings::default();
+        assert!(!s.is_launchpad_smooth());
+        s.set_launchpad_smooth(true);
+        assert!(s.is_launchpad_smooth());
+        assert!(s.included_apps.contains(&"launchpad".to_string()));
+        s.set_launchpad_smooth(false);
+        assert!(!s.is_launchpad_smooth());
+        assert!(s.included_apps.is_empty());
     }
 
     #[test]

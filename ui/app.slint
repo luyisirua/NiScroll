@@ -1,7 +1,7 @@
-import { Button, Slider, Switch, ComboBox, CheckBox, LineEdit, VerticalBox, HorizontalBox } from "std-widgets.slint";
+import { Button, Slider, Switch, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
 
-component SectionTitle inherits Text {
-    font-size: 12px;
+component SubTitle inherits Text {
+    font-size: 11px;
     font-weight: 600;
     color: #656d76;
 }
@@ -13,7 +13,7 @@ component Card inherits Rectangle {
     border-color: #e1e4e8;
 }
 
-component ParamRow inherits HorizontalBox {
+component ParamRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> unit;
     in property <float> minimum;
@@ -23,31 +23,81 @@ component ParamRow inherits HorizontalBox {
     in-out property <float> value;
     callback edited(float);
 
-    padding: 0px;
-    height: 26px;
-    Text { width: 120px; text: root.label; font-size: 13px; color: #1f2328; vertical-alignment: center; }
+    pure function format-value(v: float) -> string {
+        return root.decimals == 0
+            ? "" + Math.round(v)
+            : "" + (Math.round(v * 10) / 10);
+    }
+
+    pure function clamp-round(v: float) -> float {
+        return root.decimals == 0
+            ? Math.round(Math.max(root.minimum, Math.min(root.maximum, v)))
+            : Math.round(Math.max(root.minimum, Math.min(root.maximum, v)) * 10) / 10;
+    }
+
+    function commit-text(t: string) {
+        if (t.is-float()) {
+            root.value = root.clamp-round(t.to-float());
+            root.edited(root.value);
+        }
+        input.text = root.format-value(root.value);
+    }
+
+    changed value => {
+        if (!input.has-focus) {
+            input.text = root.format-value(root.value);
+        }
+    }
+
+    spacing: 6px;
+    alignment: stretch;
+    Text { width: 96px; text: root.label; font-size: 12px; color: #1f2328; vertical-alignment: center; }
     Slider {
+        horizontal-stretch: 1;
         minimum: root.minimum; maximum: root.maximum; step: root.step;
         value <=> root.value;
-        changed(v) => { root.edited(v); }
+        changed(v) => {
+            input.text = root.format-value(v);
+            root.edited(v);
+        }
+    }
+    input := LineEdit {
+        width: 56px;
+        height: 24px;
+        font-size: 12px;
+        horizontal-alignment: right;
+        input-type: root.decimals == 0 ? InputType.number : InputType.decimal;
+        text: root.format-value(root.value);
+        edited(t) => {
+            if (t.is-float() && t.to-float() >= root.minimum && t.to-float() <= root.maximum) {
+                root.value = root.clamp-round(t.to-float());
+                root.edited(root.value);
+            }
+        }
+        accepted(t) => {
+            root.commit-text(t);
+        }
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.commit-text(self.text);
+            }
+        }
     }
     Text {
-        width: 62px;
-        horizontal-alignment: right;
+        width: 20px;
         vertical-alignment: center;
-        font-size: 12px;
+        font-size: 11px;
         color: #57606a;
-        text: (root.decimals == 0 ? Math.round(root.value) : Math.round(root.value * 10) / 10) + " " + root.unit;
+        text: root.unit;
     }
 }
 
-component OptionRow inherits HorizontalBox {
+component OptionRow inherits HorizontalLayout {
     in property <string> label;
     in-out property <bool> checked;
     callback toggled(bool);
-    padding: 0px;
-    height: 26px;
-    Text { text: root.label; font-size: 13px; color: #1f2328; vertical-alignment: center; }
+    spacing: 6px;
+    Text { text: root.label; font-size: 12px; color: #1f2328; vertical-alignment: center; }
     Rectangle { horizontal-stretch: 1; }
     Switch {
         checked <=> root.checked;
@@ -58,8 +108,8 @@ component OptionRow inherits HorizontalBox {
 export component SettingsWindow inherits Window {
     title: root.is_zh ? "NiScroll 设置" : "NiScroll Settings";
     icon: @image-url("../resources/app.png");
-    width: 460px;
-    height: 730px;
+    default-font-family: root.is_macos ? "Hiragino Sans GB" : "";
+    width: 450px;
     background: #f5f6f8;
 
     in-out property <bool> is_zh: true;
@@ -74,12 +124,17 @@ export component SettingsWindow inherits Window {
     in-out property <bool> easing: true;
     in-out property <bool> shift_horizontal: true;
     in-out property <bool> horizontal_smooth: true;
-    in-out property <bool> reverse: false;
+    in-out property <bool> reverse_vertical: true;
+    in-out property <bool> reverse_horizontal: false;
+    in-out property <bool> reverse_trackpad: false;
+    in-out property <bool> reverse_mouse: true;
     in-out property <string> excluded_apps: "";
     in-out property <bool> builtin_exclusions: true;
+    in-out property <bool> launchpad_smooth: false;
     in-out property <string> refresh_info: "60 Hz";
 
     callback builtin_exclusions_changed(bool);
+    callback launchpad_smooth_changed(bool);
     callback lang_selected(string);
     callback smooth_enabled_changed(bool);
     callback auto_start_changed(bool);
@@ -91,21 +146,24 @@ export component SettingsWindow inherits Window {
     callback easing_changed(bool);
     callback shift_horizontal_changed(bool);
     callback horizontal_smooth_changed(bool);
-    callback reverse_changed(bool);
+    callback reverse_vertical_changed(bool);
+    callback reverse_horizontal_changed(bool);
+    callback reverse_trackpad_changed(bool);
+    callback reverse_mouse_changed(bool);
     callback excluded_apps_changed(string);
     callback reset_defaults();
     callback open_about();
     callback request_close();
 
-    VerticalBox {
-        padding: 14px;
-        spacing: 10px;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
 
-        HorizontalBox {
-            padding: 0px;
+        HorizontalLayout {
+            spacing: 8px;
             Text {
                 text: root.is_zh ? "NiScroll 平滑滚动" : "NiScroll";
-                font-size: 16px;
+                font-size: 15px;
                 font-weight: 700;
                 color: #1f2328;
                 vertical-alignment: center;
@@ -114,28 +172,25 @@ export component SettingsWindow inherits Window {
             Rectangle {
                 background: #e6f0ff;
                 border-radius: 4px;
-                height: 22px;
+                height: 20px;
                 HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
+                    padding-left: 7px;
+                    padding-right: 7px;
                     Text { text: root.refresh_info; font-size: 11px; font-weight: 600; color: #0969da; vertical-alignment: center; }
                 }
             }
         }
 
-        // 常规
         Card {
-            VerticalBox {
-                padding: 12px;
-                spacing: 6px;
-                SectionTitle { text: root.is_zh ? "常规" : "General"; }
-                HorizontalBox {
-                    padding: 0px; height: 28px;
-                    Text { text: root.is_zh ? "界面语言" : "Language"; font-size: 13px; color: #1f2328; vertical-alignment: center; }
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
+                HorizontalLayout {
+                    Text { text: root.is_zh ? "界面语言" : "Language"; font-size: 12px; color: #1f2328; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
                     ComboBox {
-                        width: 120px;
-                        height: 26px;
+                        width: 112px;
+                        height: 24px;
                         model: ["简体中文", "English"];
                         current-value: root.is_zh ? "简体中文" : "English";
                         selected(val) => { root.is_zh = (val == "简体中文"); root.lang_selected(val); }
@@ -154,12 +209,10 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // 滚动参数（与 SmoothScroll 一致）
         Card {
-            VerticalBox {
-                padding: 12px;
-                spacing: 6px;
-                SectionTitle { text: root.is_zh ? "滚动参数" : "Scrolling"; }
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
                 ParamRow {
                     label: root.is_zh ? "步长" : "Step size";
                     unit: "px"; minimum: 10; maximum: 500; step: 5;
@@ -193,12 +246,67 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // 选项
         Card {
-            VerticalBox {
-                padding: 12px;
-                spacing: 6px;
-                SectionTitle { text: root.is_zh ? "选项" : "Options"; }
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 8px;
+                VerticalLayout {
+                    spacing: 3px;
+                    horizontal-stretch: 1;
+                    SubTitle { text: root.is_zh ? "滚动方向" : "Scroll Direction"; }
+                    Rectangle {
+                        background: #f6f8fa;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: #e1e4e8;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+                            CheckBox {
+                                text: root.is_zh ? "翻转垂直滚动" : "Reverse Vertical";
+                                checked <=> root.reverse_vertical;
+                                toggled() => { root.reverse_vertical_changed(self.checked); }
+                            }
+                            CheckBox {
+                                text: root.is_zh ? "翻转水平滚动" : "Reverse Horizontal";
+                                checked <=> root.reverse_horizontal;
+                                toggled() => { root.reverse_horizontal_changed(self.checked); }
+                            }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 3px;
+                    horizontal-stretch: 1;
+                    SubTitle { text: root.is_zh ? "输入设备" : "Input Devices"; }
+                    Rectangle {
+                        background: #f6f8fa;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: #e1e4e8;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+                            CheckBox {
+                                text: root.is_zh ? "翻转触摸板" : "Reverse Trackpad";
+                                checked <=> root.reverse_trackpad;
+                                toggled() => { root.reverse_trackpad_changed(self.checked); }
+                            }
+                            CheckBox {
+                                text: root.is_zh ? "翻转鼠标" : "Reverse Mouse";
+                                checked <=> root.reverse_mouse;
+                                toggled() => { root.reverse_mouse_changed(self.checked); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Card {
+            VerticalLayout {
+                padding: 8px;
+                spacing: 4px;
                 OptionRow {
                     label: root.is_zh ? "动画缓动" : "Animation easing";
                     checked <=> root.easing;
@@ -215,24 +323,24 @@ export component SettingsWindow inherits Window {
                     toggled(v) => { root.horizontal_smooth_changed(v); }
                 }
                 OptionRow {
-                    label: root.is_zh ? "反转滚轮方向" : "Reverse wheel direction";
-                    checked <=> root.reverse;
-                    toggled(v) => { root.reverse_changed(v); }
-                }
-                OptionRow {
                     label: root.is_zh ? "内置排除名单（PDF/看图软件）" : "Built-in exclusions (PDF/image viewers)";
                     checked <=> root.builtin_exclusions;
                     toggled(v) => { root.builtin_exclusions_changed(v); }
+                }
+                if root.is_macos: OptionRow {
+                    label: root.is_zh ? "对启动台恢复平滑滚动" : "Smooth scrolling in Launchpad";
+                    checked <=> root.launchpad_smooth;
+                    toggled(v) => { root.launchpad_smooth_changed(v); }
                 }
                 Text {
                     text: root.is_macos
                         ? (root.is_zh ? "额外排除的程序（逗号分隔，如 Preview, Skim）" : "Extra excluded apps (comma separated, e.g. Preview, Skim)")
                         : (root.is_zh ? "额外排除的程序（逗号分隔；可写 程序名:窗口类名）" : "Extra excluded apps (comma separated; exe or exe:windowclass)");
-                    font-size: 12px;
+                    font-size: 11px;
                     color: #57606a;
                 }
                 LineEdit {
-                    height: 28px;
+                    height: 26px;
                     text: root.excluded_apps;
                     placeholder-text: root.is_macos ? "Preview, Skim" : "game.exe, photoshop.exe";
                     accepted(t) => { root.excluded_apps = t; root.excluded_apps_changed(t); }
@@ -241,12 +349,9 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        Rectangle { vertical-stretch: 1; }
-
-        HorizontalBox {
-            padding: 0px;
+        HorizontalLayout {
+            padding-top: 2px;
             spacing: 8px;
-            height: 30px;
             Button { text: root.is_zh ? "恢复默认" : "Defaults"; clicked => { root.reset_defaults(); } }
             Button { text: root.is_zh ? "关于" : "About"; clicked => { root.open_about(); } }
             Rectangle { horizontal-stretch: 1; }
@@ -258,24 +363,23 @@ export component SettingsWindow inherits Window {
 export component AboutWindow inherits Window {
     title: root.is_zh ? "关于 NiScroll" : "About NiScroll";
     icon: @image-url("../resources/app.png");
+    default-font-family: root.is_macos ? "Hiragino Sans GB" : "";
     width: 340px;
-    height: 170px;
     background: #ffffff;
     in-out property <bool> is_zh: true;
     in-out property <bool> is_macos: false;
     in-out property <string> version: "v1.0.0";
     callback request_close(); callback open_github(); callback open_telegram();
-    VerticalBox {
+    VerticalLayout {
         spacing: 8px; padding: 14px;
         Text { text: "NiScroll " + root.version; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
         Text {
             text: root.is_zh ? "SmoothScroll 风格的全局平滑滚动工具" : "SmoothScroll-style system-wide smooth scrolling";
             font-size: 12px; color: #57606a; horizontal-alignment: center;
         }
-        HorizontalBox {
-            padding: 0px;
+        HorizontalLayout {
             Rectangle { horizontal-stretch: 1; }
-            Button { width: 80px; height: 28px; text: root.is_zh ? "关闭" : "Close"; clicked => { root.request_close(); } }
+            Button { width: 80px; text: root.is_zh ? "关闭" : "Close"; clicked => { root.request_close(); } }
             Rectangle { horizontal-stretch: 1; }
         }
     }

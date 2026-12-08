@@ -19,6 +19,8 @@ type CFNumberRef = *const c_void;
 type CFBooleanRef = *const c_void;
 type CFTypeRef = *const c_void;
 type CGDisplayModeRef = *mut c_void;
+type AXUIElementRef = *const c_void;
+type AXError = i32;
 
 type CGEventType = u32;
 type CGEventMask = u64;
@@ -48,6 +50,10 @@ const K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1: CGEventField = 11;
 const K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2: CGEventField = 12;
 const K_CG_EVENT_SOURCE_USER_DATA: CGEventField = 42;
 const K_CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS: CGEventField = 88;
+const K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1: CGEventField = 93;
+const K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2: CGEventField = 94;
+const K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1: CGEventField = 96;
+const K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2: CGEventField = 97;
 const K_CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE: CGEventField = 99;
 const K_CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE: CGEventField = 123;
 
@@ -240,7 +246,49 @@ unsafe fn cf_string_to_rust(s: CFStringRef) -> Option<String> {
     }
 }
 
+unsafe fn process_name_for_pid(pid: i32) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut buf = [0u8; 256];
+    let len = proc_name(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32);
+    if len <= 0 {
+        return None;
+    }
+    let n = (len as usize).min(buf.len());
+    let nul = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
+    Some(String::from_utf8_lossy(&buf[..nul]).to_lowercase())
+}
+
+/// 通过辅助功能命中测试识别光标下真实 UI 归属进程（可穿透透明层并准确命中启动台 / 程序坞）
+unsafe fn ax_process_name_at(pt: CGPoint) -> Option<String> {
+    let sys = AXUIElementCreateSystemWide();
+    if sys.is_null() {
+        return None;
+    }
+    let mut elem: AXUIElementRef = ptr::null();
+    let err = AXUIElementCopyElementAtPosition(sys, pt.x as f32, pt.y as f32, &mut elem);
+    CFRelease(sys);
+    if err != 0 || elem.is_null() {
+        return None;
+    }
+    let mut pid: i32 = 0;
+    let pid_err = AXUIElementGetPid(elem, &mut pid);
+    CFRelease(elem);
+    if pid_err != 0 {
+        return None;
+    }
+    process_name_for_pid(pid)
+}
+
 unsafe fn app_name_at(pt: CGPoint) -> Option<String> {
+    // 启动台（Launchpad）由 Dock 进程在非 0 窗口层渲染，常规 layer==0 遍历会漏掉
+    if let Some(ax_proc) = ax_process_name_at(pt) {
+        if ax_proc == "dock" {
+            return Some("launchpad".to_string());
+        }
+    }
+
     let list = CGWindowListCopyWindowInfo(
         K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY | K_CG_WINDOW_LIST_EXCLUDE_DESKTOP_ELEMENTS,
         K_CG_NULL_WINDOW_ID,
@@ -336,33 +384,62 @@ enum Route {
     Horizontal(f64),
 }
 
+unsafe fn reverse_event_in_place(event: CGEventRef, rev_v: bool, rev_h: bool) {
+    if !rev_v && !rev_h {
+        return;
+    }
+    // 必须先读出所有字段：写入 DeltaAxis 会让 CoreGraphics 重算 PointDelta / FixedPtDelta
+    let delta1 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1);
+    let delta2 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2);
+    let fixed1 = CGEventGetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1);
+    let fixed2 = CGEventGetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2);
+    let point1 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1);
+    let point2 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2);
+
+    // 写入顺序：DeltaAxis -> FixedPtDelta -> PointDelta
+    if rev_v && (delta1 != 0 || point1 != 0 || fixed1 != 0.0) {
+        CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1, delta1.wrapping_neg());
+        CGEventSetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1, -fixed1);
+        CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1, point1.wrapping_neg());
+    }
+    if rev_h && (delta2 != 0 || point2 != 0 || fixed2 != 0.0) {
+        CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2, delta2.wrapping_neg());
+        CGEventSetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2, -fixed2);
+        CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2, point2.wrapping_neg());
+    }
+}
+
 unsafe fn route_event(event: CGEventRef) -> Route {
     if CGEventGetIntegerValueField(event, K_CG_EVENT_SOURCE_USER_DATA) == INJECTED_TAG {
         return Route::Pass;
     }
-    // 触控板 / Magic Mouse 本身发送连续像素事件，直接放行
-    if CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS) != 0 {
-        return Route::Pass;
-    }
-    if CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE) != 0
-        || CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE) != 0
-    {
-        return Route::Pass;
-    }
+
+    // 触控板 / 连续手势事件：不重复平滑，但按 Scroll Reverser 设置原地翻转方向
+    let is_continuous = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_IS_CONTINUOUS) != 0;
+    let has_phase = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_SCROLL_PHASE) != 0
+        || CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE) != 0;
+    let is_trackpad = is_continuous || has_phase;
 
     let cfg = crate::engine::config();
-    let (enabled, shift_h, h_smooth, reverse) =
-        cfg.read(|s| (s.smooth_enabled, s.shift_horizontal, s.horizontal_smooth, s.reverse));
+    let (enabled, shift_h, h_smooth, rev_v, rev_h) = cfg.read(|s| {
+        let (rv, rh) = s.should_reverse(is_trackpad);
+        (s.smooth_enabled, s.shift_horizontal, s.horizontal_smooth, rv, rh)
+    });
+
+    if is_trackpad {
+        reverse_event_in_place(event, rev_v, rev_h);
+        return Route::Pass;
+    }
 
     let pt = CGEventGetLocation(event);
     let passthrough = target_wants_passthrough(pt);
-    if !enabled || passthrough {
-        return Route::Pass;
-    }
-
     let flags = CGEventGetFlags(event);
-    // Cmd / Ctrl / Option 组合保持原生（缩放、前进后退等）
-    if (flags & (K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_CONTROL | K_CG_EVENT_FLAG_MASK_ALTERNATE)) != 0 {
+    // Cmd / Ctrl / Option 组合保持原生（缩放、前进后退等），但依然遵循方向翻转设置
+    let modifier_pass = (flags
+        & (K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_CONTROL | K_CG_EVENT_FLAG_MASK_ALTERNATE))
+        != 0;
+    if !enabled || passthrough || modifier_pass {
+        reverse_event_in_place(event, rev_v, rev_h);
         return Route::Pass;
     }
 
@@ -371,25 +448,40 @@ unsafe fn route_event(event: CGEventRef) -> Route {
     let shift_down = (flags & K_CG_EVENT_FLAG_MASK_SHIFT) != 0;
 
     // 使用符号（±1 格）交给 SmoothScroll 加速算法处理，避免与 macOS 原生滚轮加速叠加
-    let sign = |v: i64| -> f64 {
+    let sign = |v: i64, rev: bool| -> f64 {
         let s = if v > 0 { 1.0 } else { -1.0 };
-        if reverse { -s } else { s }
+        if rev { -s } else { s }
     };
 
     if shift_down {
         if dx != 0 {
-            return if h_smooth { Route::Horizontal(sign(dx)) } else { Route::Pass };
+            return if h_smooth {
+                Route::Horizontal(sign(dx, rev_h))
+            } else {
+                reverse_event_in_place(event, false, rev_h);
+                Route::Pass
+            };
         }
         if dy != 0 {
-            return if shift_h && h_smooth { Route::Horizontal(sign(dy)) } else { Route::Pass };
+            return if shift_h && h_smooth {
+                Route::Horizontal(sign(dy, rev_h))
+            } else {
+                reverse_event_in_place(event, rev_v, false);
+                Route::Pass
+            };
         }
         return Route::Pass;
     }
 
     if dy != 0 {
-        Route::Vertical(sign(dy))
+        Route::Vertical(sign(dy, rev_v))
     } else if dx != 0 {
-        if h_smooth { Route::Horizontal(sign(dx)) } else { Route::Pass }
+        if h_smooth {
+            Route::Horizontal(sign(dx, rev_h))
+        } else {
+            reverse_event_in_place(event, false, rev_h);
+            Route::Pass
+        }
     } else {
         Route::Pass
     }
@@ -586,6 +678,8 @@ unsafe extern "C" {
     fn CGEventGetFlags(event: CGEventRef) -> CGEventFlags;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: CGEventField) -> i64;
     fn CGEventSetIntegerValueField(event: CGEventRef, field: CGEventField, value: i64);
+    fn CGEventGetDoubleValueField(event: CGEventRef, field: CGEventField) -> f64;
+    fn CGEventSetDoubleValueField(event: CGEventRef, field: CGEventField, value: f64);
 
     fn CGMainDisplayID() -> CGDirectDisplayID;
     fn CGGetDisplaysWithPoint(
@@ -638,4 +732,50 @@ unsafe extern "C" {
 unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
+    fn AXUIElementCreateSystemWide() -> AXUIElementRef;
+    fn AXUIElementCopyElementAtPosition(
+        application: AXUIElementRef,
+        x: f32,
+        y: f32,
+        element: *mut AXUIElementRef,
+    ) -> AXError;
+    fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
+}
+
+unsafe extern "C" {
+    fn proc_name(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_event_in_place_negates_selected_axes() {
+        unsafe {
+            let ev = CGEventCreateScrollWheelEvent2(ptr::null(), K_CG_SCROLL_EVENT_UNIT_PIXEL, 2, 15, -8, 0);
+            assert!(!ev.is_null());
+            let d1 = CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1);
+            let d2 = CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2);
+            let p1 = CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1);
+            let p2 = CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2);
+            let f1 = CGEventGetDoubleValueField(ev, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1);
+            let f2 = CGEventGetDoubleValueField(ev, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2);
+
+            reverse_event_in_place(ev, true, false);
+            assert_eq!(CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1), -d1);
+            assert_eq!(CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1), -p1);
+            assert!((CGEventGetDoubleValueField(ev, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1) + f1).abs() < 1e-4);
+            assert_eq!(CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2), d2);
+            assert_eq!(CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2), p2);
+            assert!((CGEventGetDoubleValueField(ev, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2) - f2).abs() < 1e-4);
+
+            reverse_event_in_place(ev, false, true);
+            assert_eq!(CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2), -d2);
+            assert_eq!(CGEventGetIntegerValueField(ev, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2), -p2);
+            assert!((CGEventGetDoubleValueField(ev, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2) + f2).abs() < 1e-4);
+
+            CFRelease(ev);
+        }
+    }
 }

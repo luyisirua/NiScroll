@@ -4,7 +4,29 @@ use slint::ComponentHandle;
 use std::error::Error;
 use std::sync::Arc;
 
+#[cfg(target_os = "macos")]
+fn init_macos_font() {
+    // macOS 15+ 将 PingFang.ttc 移入 AssetsV2，fontique 默认只扫 /System/Library/Fonts
+    // 会导致中文回退失败显示方框；启动前显式指定系统内建中文字体给 Slint
+    if std::env::var_os("SLINT_DEFAULT_FONT").is_none() {
+        for candidate in [
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Medium.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+            "/System/Library/Fonts/PingFang.ttc",
+        ] {
+            if std::path::Path::new(candidate).exists() {
+                std::env::set_var("SLINT_DEFAULT_FONT", candidate);
+                break;
+            }
+        }
+    }
+}
+
 pub(crate) fn run() -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    init_macos_font();
+
     let config = Arc::new(ScrollConfig::new());
     engine::init_config(config.clone());
 
@@ -20,6 +42,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     about.window().on_close_requested(|| slint::CloseRequestResponse::HideWindow);
 
     crate::tray::sync_settings(&settings, &config);
+    about.set_is_macos(cfg!(target_os = "macos"));
     about.set_version(env!("CARGO_PKG_VERSION").into());
 
     {
@@ -55,9 +78,37 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     bind!(on_easing_changed, |s, v| s.easing = v);
     bind!(on_shift_horizontal_changed, |s, v| s.shift_horizontal = v);
     bind!(on_horizontal_smooth_changed, |s, v| s.horizontal_smooth = v);
-    bind!(on_reverse_changed, |s, v| s.reverse = v);
-    bind!(on_builtin_exclusions_changed, |s, v| s.builtin_exclusions = v);
-    bind!(on_excluded_apps_changed, |s, v| s.excluded_apps = engine::parse_app_list(&v));
+    bind!(on_reverse_vertical_changed, |s, v| s.reverse_vertical = v);
+    bind!(on_reverse_horizontal_changed, |s, v| s.reverse_horizontal = v);
+    bind!(on_reverse_trackpad_changed, |s, v| s.reverse_trackpad = v);
+    bind!(on_reverse_mouse_changed, |s, v| s.reverse_mouse = v);
+    {
+        let cfg = config.clone();
+        let weak = settings.as_weak();
+        settings.on_builtin_exclusions_changed(move |v| {
+            cfg.update(|s| s.builtin_exclusions = v);
+            let c = cfg.clone();
+            let _ = weak.upgrade_in_event_loop(move |win| crate::tray::sync_settings(&win, &c));
+        });
+    }
+    {
+        let cfg = config.clone();
+        let weak = settings.as_weak();
+        settings.on_launchpad_smooth_changed(move |v| {
+            cfg.update(|s| s.set_launchpad_smooth(v));
+            let c = cfg.clone();
+            let _ = weak.upgrade_in_event_loop(move |win| crate::tray::sync_settings(&win, &c));
+        });
+    }
+    {
+        let cfg = config.clone();
+        let weak = settings.as_weak();
+        settings.on_excluded_apps_changed(move |v| {
+            cfg.update(|s| s.excluded_apps = engine::parse_app_list(&v));
+            let lp = cfg.read(|s| s.is_launchpad_smooth());
+            let _ = weak.upgrade_in_event_loop(move |win| win.set_launchpad_smooth(lp));
+        });
+    }
     {
         let cfg = config.clone(); let weak = settings.as_weak();
         settings.on_reset_defaults(move || { cfg.reset_defaults(); let c = cfg.clone(); let _ = weak.upgrade_in_event_loop(move |win| crate::tray::sync_settings(&win, &c)); });

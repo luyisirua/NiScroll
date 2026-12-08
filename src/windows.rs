@@ -215,7 +215,10 @@ enum Route { Pass, Vertical(f64), Horizontal(f64) }
 
 unsafe fn route_wheel(msg: UINT, delta: i32, info: &MSLLHOOKSTRUCT) -> Route {
     let cfg = crate::engine::config();
-    let (enabled, shift_h, h_smooth, reverse) = cfg.read(|s| (s.smooth_enabled, s.shift_horizontal, s.horizontal_smooth, s.reverse));
+    let (enabled, shift_h, h_smooth, rev_v, rev_h) = cfg.read(|s| {
+        let (rv, rh) = s.should_reverse(false);
+        (s.smooth_enabled, s.shift_horizontal, s.horizontal_smooth, rv, rh)
+    });
     // 无论是否平滑都先识别目标程序，保证托盘里的“当前程序”始终准确
     let passthrough = target_wants_passthrough(info.pt.x, info.pt.y);
     if !enabled || delta == 0 || passthrough { return Route::Pass; }
@@ -224,19 +227,19 @@ unsafe fn route_wheel(msg: UINT, delta: i32, info: &MSLLHOOKSTRUCT) -> Route {
     // 非 120 整数倍的增量来自触控板/高精度滚轮，本身已经平滑，直接放行
     if delta % (WHEEL_DELTA as i32) != 0 { return Route::Pass; }
 
-    let mut notches = delta as f64 / WHEEL_DELTA;
-    if reverse { notches = -notches; }
+    let notches = delta as f64 / WHEEL_DELTA;
 
     if msg == WM_MOUSEWHEEL {
         if key_down(VK_SHIFT) {
             if !shift_h || !h_smooth { return Route::Pass; }
             // Shift + 滚轮上 => 向左
-            return Route::Horizontal(-notches);
+            let n = if rev_h { notches } else { -notches };
+            return Route::Horizontal(n);
         }
-        Route::Vertical(notches)
+        Route::Vertical(if rev_v { -notches } else { notches })
     } else {
         if !h_smooth { return Route::Pass; }
-        Route::Horizontal(notches)
+        Route::Horizontal(if rev_h { -notches } else { notches })
     }
 }
 
