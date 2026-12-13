@@ -66,9 +66,9 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>com.niscroll.app</string>
             <key>CFBundleVersion</key>
-            <string>1.2.0</string>
+            <string>1.2.2</string>
             <key>CFBundleShortVersionString</key>
-            <string>1.2.0</string>
+            <string>1.2.2</string>
             <key>CFBundleExecutable</key>
             <string>NiScroll</string>
             <key>CFBundleIconFile</key>
@@ -108,9 +108,11 @@ jobs:
           gh release create "$TAG" release-assets/* \
             --repo "${GITHUB_REPOSITORY}" \
             --title "NiScroll ${TAG}" \
-            --notes "新增 macOS 支持（Apple Silicon / Intel），Windows 与 macOS 分平台直接发布可执行/安装包。
+            --notes "## 更新内容
+          - 统一 Theme 浅色/深色界面与纯 Slint 原语控件，修复 Windows 深色模式下设置页文字对比度问题
+          - 修复 macOS 打开设置窗口时因 \`accesskit_macos\` 重入导致的闪退问题
+          - 适配 macOS 菜单栏模板图标（Template Image）动态着色，随浅色/深色菜单栏自动切换
+          - 优化关于页面排版与 macOS 打包图标
 
           - Windows：直接运行 \`NiScroll-windows-x64.exe\`
-          - macOS：打开对应架构的 \`.dmg\`，将 \`NiScroll.app\` 拖入应用程序，首次运行授予辅助功能权限
-
-          Added macOS support (Apple Silicon & Intel) with separate per-platform downloads."
+          - macOS：打开对应架构的 \`.dmg\`，将 \`NiScroll.app\` 拖入应用程序，首次运行授予辅助功能权限"

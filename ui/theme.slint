@@ -1,0 +1,65 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    in-out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    // 3-layer neutral surfaces
+    out property <color> bg-window:  dark ? #141415 : #F3F3F5;
+    out property <color> bg-panel:   dark ? #1C1C1E : #FFFFFF;
+    out property <color> bg-control: dark ? #262629 : #EAEAEF;
+    out property <color> bg-hover:   dark ? #2F2F33 : #E1E1E8;
+    out property <color> bg-pressed: dark ? #202023 : #D6D6DF;
+
+    // 1px hairline borders
+    out property <color> border-subtle: dark ? #FFFFFF14 : #00000014;
+    out property <color> border-strong: dark ? #FFFFFF26 : #00000026;
+
+    // Typography hierarchy
+    out property <color> text-primary:   dark ? #F2F2F3 : #18181B;
+    out property <color> text-secondary: dark ? #A1A1AA : #52525B;
+    out property <color> text-muted:     dark ? #71717A : #A1A1AA;
+
+    // Single functional accent & semantic states
+    out property <color> accent:         dark ? #4F8CFF : #2563EB;
+    out property <color> accent-hover:   dark ? #669DFF : #1D4ED8;
+    out property <color> accent-pressed: dark ? #3B7AF5 : #1E40AF;
+    out property <color> accent-subtle:  dark ? #4F8CFF26 : #2563EB18;
+    out property <color> text-on-accent: #FAFAFA;
+    out property <color> thumb:          #FAFAFA;
+    out property <color> danger:         dark ? #E5484D : #DC2626;
+
+    // 4px spatial grid & geometry
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-6: 24px;
+
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 6px;
+    out property <length> radius-lg: 8px;
+
+    out property <length> border-w:     1px;
+    out property <length> focus-ring-w: 2px;
+    out property <length> control-h:    28px;
+    out property <length> badge-h:      24px;
+    out property <length> switch-w:     36px;
+    out property <length> switch-h:     20px;
+    out property <length> switch-knob:  16px;
+    out property <length> switch-pad:   2px;
+    out property <length> check-size:   16px;
+    out property <length> slider-rail:  4px;
+    out property <length> slider-thumb: 16px;
+    out property <length> label-w:      96px;
+    out property <length> num-input-w:  60px;
+    out property <length> unit-w:       24px;
+    out property <length> icon-about:   56px;
+    out property <length> btn-min-w:    80px;
+
+    out property <length> font-sm:   12px;
+    out property <length> font-base: 13px;
+    out property <length> font-lg:   15px;
+
+    // Monospace for jitter-free numbers/paths (OS falls back if missing)
+    out property <string> font-mono: "monospace";
+}

@@ -275,7 +275,7 @@ unsafe fn ax_process_name_at(pt: CGPoint) -> Option<String> {
     let mut pid: i32 = 0;
     let pid_err = AXUIElementGetPid(elem, &mut pid);
     CFRelease(elem);
-    if pid_err != 0 {
+    if pid_err != 0 || pid == std::process::id() as i32 {
         return None;
     }
     process_name_for_pid(pid)

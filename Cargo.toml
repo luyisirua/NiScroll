@@ -1,12 +1,13 @@
 [package]
 name = "NiScroll"
-version = "1.2.0"
+version = "1.2.2"
 edition = "2021"
 description = "System-wide smooth mouse wheel scrolling for Windows and macOS, modeled after SmoothScroll"
 license = "MIT"
 
 [dependencies]
-slint = "1.15.1"
+# 关闭 slint 默认的 accessibility (accesskit_macos)，规避 macOS 下无障碍树查询重入 RefCell::borrow_mut 导致的设置窗口闪退
+slint = { version = "1.15.1", default-features = false, features = ["std", "backend-default", "renderer-femtovg", "renderer-software", "compat-1-2"] }
 tray-icon = "0.22"
 
 [build-dependencies]

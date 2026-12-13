@@ -6,7 +6,9 @@ use std::time::Duration;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
-const ICON_BYTES: &[u8] = include_bytes!("icon_rgba.bin");
+/// macOS 菜单栏模板图标：72x72 纯黑轮廓 + 透明背景，配合 setTemplate(true) 由系统按浅色/深色菜单栏动态着色
+const ICON_SIZE: u32 = 72;
+const ICON_BYTES: &[u8] = include_bytes!("icon_macos_template_rgba.bin");
 
 struct MacTrayState {
     _tray: TrayIcon,
@@ -29,10 +31,11 @@ pub(crate) fn start(ui: UiHandles) -> Result<(), Box<dyn Error>> {
     let mut builder = TrayIconBuilder::new()
         .with_tooltip("NiScroll")
         .with_menu(Box::new(menu))
-        .with_menu_on_left_click(true);
+        .with_menu_on_left_click(true)
+        .with_icon_as_template(true);
 
-    if ICON_BYTES.len() == 32 * 32 * 4 {
-        if let Ok(icon) = tray_icon::Icon::from_rgba(ICON_BYTES.to_vec(), 32, 32) {
+    if ICON_BYTES.len() == (ICON_SIZE * ICON_SIZE * 4) as usize {
+        if let Ok(icon) = tray_icon::Icon::from_rgba(ICON_BYTES.to_vec(), ICON_SIZE, ICON_SIZE) {
             builder = builder.with_icon(icon);
         }
     }

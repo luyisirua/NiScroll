@@ -1,17 +1,6 @@
-import { Button, Slider, Switch, ComboBox, CheckBox, LineEdit } from "std-widgets.slint";
-
-component SubTitle inherits Text {
-    font-size: 11px;
-    font-weight: 600;
-    color: #656d76;
-}
-
-component Card inherits Rectangle {
-    background: #ffffff;
-    border-radius: 8px;
-    border-width: 1px;
-    border-color: #e1e4e8;
-}
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Card, SubPanel, SubTitle, AppButton, AppSwitch, AppCheckBox, SegmentedPair, AppSlider } from "controls.slint";
 
 component ParamRow inherits HorizontalLayout {
     in property <string> label;
@@ -49,22 +38,37 @@ component ParamRow inherits HorizontalLayout {
         }
     }
 
-    spacing: 6px;
+    spacing: Theme.space-2;
     alignment: stretch;
-    Text { width: 96px; text: root.label; font-size: 12px; color: #1f2328; vertical-alignment: center; }
-    Slider {
-        horizontal-stretch: 1;
-        minimum: root.minimum; maximum: root.maximum; step: root.step;
+
+    Text {
+        width: Theme.label-w;
+        horizontal-stretch: 0;
+        text: root.label;
+        font-size: Theme.font-base;
+        color: Theme.text-primary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    AppSlider {
+        minimum: root.minimum;
+        maximum: root.maximum;
+        step: root.step;
         value <=> root.value;
         changed(v) => {
             input.text = root.format-value(v);
             root.edited(v);
         }
     }
+
     input := LineEdit {
-        width: 56px;
-        height: 24px;
-        font-size: 12px;
+        width: Theme.num-input-w;
+        height: Theme.control-h;
+        horizontal-stretch: 0;
+        vertical-stretch: 0;
+        font-size: Theme.font-sm;
+        font-family: Theme.font-mono;
         horizontal-alignment: right;
         input-type: root.decimals == 0 ? InputType.number : InputType.decimal;
         text: root.format-value(root.value);
@@ -83,12 +87,16 @@ component ParamRow inherits HorizontalLayout {
             }
         }
     }
+
     Text {
-        width: 20px;
+        width: Theme.unit-w;
+        horizontal-stretch: 0;
         vertical-alignment: center;
-        font-size: 11px;
-        color: #57606a;
+        font-size: Theme.font-sm;
+        font-family: Theme.font-mono;
+        color: Theme.text-secondary;
         text: root.unit;
+        overflow: elide;
     }
 }
 
@@ -96,12 +104,19 @@ component OptionRow inherits HorizontalLayout {
     in property <string> label;
     in-out property <bool> checked;
     callback toggled(bool);
-    spacing: 6px;
-    Text { text: root.label; font-size: 12px; color: #1f2328; vertical-alignment: center; }
-    Rectangle { horizontal-stretch: 1; }
-    Switch {
+
+    spacing: Theme.space-2;
+    Text {
+        horizontal-stretch: 1;
+        text: root.label;
+        font-size: Theme.font-base;
+        color: Theme.text-primary;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    AppSwitch {
         checked <=> root.checked;
-        toggled() => { root.toggled(self.checked); }
+        toggled(v) => { root.toggled(v); }
     }
 }
 
@@ -109,8 +124,8 @@ export component SettingsWindow inherits Window {
     title: root.is_zh ? "NiScroll 设置" : "NiScroll Settings";
     icon: @image-url("../resources/app.png");
     default-font-family: root.is_macos ? "Hiragino Sans GB" : "";
-    width: 450px;
-    background: #f5f6f8;
+    width: 472px;
+    background: Theme.bg-window;
 
     in-out property <bool> is_zh: true;
     in-out property <bool> is_macos: false;
@@ -156,44 +171,72 @@ export component SettingsWindow inherits Window {
     callback request_close();
 
     VerticalLayout {
-        padding: 10px;
-        spacing: 6px;
+        padding: Theme.space-3;
+        spacing: Theme.space-2;
+        alignment: start;
 
+        // Top bar
         HorizontalLayout {
-            spacing: 8px;
+            spacing: Theme.space-2;
             Text {
+                horizontal-stretch: 1;
                 text: root.is_zh ? "NiScroll 平滑滚动" : "NiScroll";
-                font-size: 15px;
-                font-weight: 700;
-                color: #1f2328;
+                font-size: Theme.font-lg;
+                font-weight: 600;
+                color: Theme.text-primary;
                 vertical-alignment: center;
+                overflow: elide;
             }
-            Rectangle { horizontal-stretch: 1; }
             Rectangle {
-                background: #e6f0ff;
-                border-radius: 4px;
-                height: 20px;
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+                height: Theme.badge-h;
+                background: Theme.accent-subtle;
+                border-radius: Theme.radius-sm;
+                border-width: Theme.border-w;
+                border-color: Theme.border-subtle;
                 HorizontalLayout {
-                    padding-left: 7px;
-                    padding-right: 7px;
-                    Text { text: root.refresh_info; font-size: 11px; font-weight: 600; color: #0969da; vertical-alignment: center; }
+                    padding-left: Theme.space-2;
+                    padding-right: Theme.space-2;
+                    alignment: center;
+                    Text {
+                        text: root.refresh_info;
+                        font-size: Theme.font-sm;
+                        font-family: Theme.font-mono;
+                        font-weight: 600;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
                 }
             }
         }
 
+        // General switches & language
         Card {
             VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
+                padding: Theme.space-2;
+                spacing: Theme.space-1;
+                alignment: start;
+
                 HorizontalLayout {
-                    Text { text: root.is_zh ? "界面语言" : "Language"; font-size: 12px; color: #1f2328; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
-                    ComboBox {
-                        width: 112px;
-                        height: 24px;
-                        model: ["简体中文", "English"];
-                        current-value: root.is_zh ? "简体中文" : "English";
-                        selected(val) => { root.is_zh = (val == "简体中文"); root.lang_selected(val); }
+                    spacing: Theme.space-2;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.is_zh ? "界面语言" : "Language";
+                        font-size: Theme.font-base;
+                        color: Theme.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    SegmentedPair {
+                        left-label: "简体中文";
+                        right-label: "English";
+                        left-active: root.is_zh;
+                        selected(val) => {
+                            root.is_zh = (val == "简体中文");
+                            root.lang_selected(val);
+                        }
                     }
                 }
                 OptionRow {
@@ -209,10 +252,13 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        // Scrolling parameters
         Card {
             VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
+                padding: Theme.space-2;
+                spacing: Theme.space-1;
+                alignment: start;
+
                 ParamRow {
                     label: root.is_zh ? "步长" : "Step size";
                     unit: "px"; minimum: 10; maximum: 500; step: 5;
@@ -246,56 +292,55 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        // Scroll direction & input devices
         Card {
             HorizontalLayout {
-                padding: 8px;
-                spacing: 8px;
+                padding: Theme.space-2;
+                spacing: Theme.space-2;
+
                 VerticalLayout {
-                    spacing: 3px;
+                    spacing: Theme.space-1;
                     horizontal-stretch: 1;
+                    alignment: start;
                     SubTitle { text: root.is_zh ? "滚动方向" : "Scroll Direction"; }
-                    Rectangle {
-                        background: #f6f8fa;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: #e1e4e8;
+                    SubPanel {
                         VerticalLayout {
-                            padding: 6px;
-                            spacing: 2px;
-                            CheckBox {
+                            padding: Theme.space-1;
+                            spacing: Theme.space-1;
+                            alignment: start;
+                            AppCheckBox {
                                 text: root.is_zh ? "翻转垂直滚动" : "Reverse Vertical";
                                 checked <=> root.reverse_vertical;
-                                toggled() => { root.reverse_vertical_changed(self.checked); }
+                                toggled(v) => { root.reverse_vertical_changed(v); }
                             }
-                            CheckBox {
+                            AppCheckBox {
                                 text: root.is_zh ? "翻转水平滚动" : "Reverse Horizontal";
                                 checked <=> root.reverse_horizontal;
-                                toggled() => { root.reverse_horizontal_changed(self.checked); }
+                                toggled(v) => { root.reverse_horizontal_changed(v); }
                             }
                         }
                     }
                 }
+
                 VerticalLayout {
-                    spacing: 3px;
+                    spacing: Theme.space-1;
                     horizontal-stretch: 1;
+                    alignment: start;
                     SubTitle { text: root.is_zh ? "输入设备" : "Input Devices"; }
-                    Rectangle {
-                        background: #f6f8fa;
-                        border-radius: 6px;
-                        border-width: 1px;
-                        border-color: #e1e4e8;
+                    SubPanel {
                         VerticalLayout {
-                            padding: 6px;
-                            spacing: 2px;
-                            CheckBox {
+                            padding: Theme.space-1;
+                            spacing: Theme.space-1;
+                            alignment: start;
+                            AppCheckBox {
                                 text: root.is_zh ? "翻转触摸板" : "Reverse Trackpad";
                                 checked <=> root.reverse_trackpad;
-                                toggled() => { root.reverse_trackpad_changed(self.checked); }
+                                toggled(v) => { root.reverse_trackpad_changed(v); }
                             }
-                            CheckBox {
+                            AppCheckBox {
                                 text: root.is_zh ? "翻转鼠标" : "Reverse Mouse";
                                 checked <=> root.reverse_mouse;
-                                toggled() => { root.reverse_mouse_changed(self.checked); }
+                                toggled(v) => { root.reverse_mouse_changed(v); }
                             }
                         }
                     }
@@ -303,10 +348,13 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        // Behavior & exclusions
         Card {
             VerticalLayout {
-                padding: 8px;
-                spacing: 4px;
+                padding: Theme.space-2;
+                spacing: Theme.space-1;
+                alignment: start;
+
                 OptionRow {
                     label: root.is_zh ? "动画缓动" : "Animation easing";
                     checked <=> root.easing;
@@ -336,11 +384,14 @@ export component SettingsWindow inherits Window {
                     text: root.is_macos
                         ? (root.is_zh ? "额外排除的程序（逗号分隔，如 Preview, Skim）" : "Extra excluded apps (comma separated, e.g. Preview, Skim)")
                         : (root.is_zh ? "额外排除的程序（逗号分隔；可写 程序名:窗口类名）" : "Extra excluded apps (comma separated; exe or exe:windowclass)");
-                    font-size: 11px;
-                    color: #57606a;
+                    font-size: Theme.font-sm;
+                    color: Theme.text-secondary;
+                    overflow: elide;
                 }
                 LineEdit {
-                    height: 26px;
+                    height: Theme.control-h;
+                    vertical-stretch: 0;
+                    font-size: Theme.font-sm;
                     text: root.excluded_apps;
                     placeholder-text: root.is_macos ? "Preview, Skim" : "game.exe, photoshop.exe";
                     accepted(t) => { root.excluded_apps = t; root.excluded_apps_changed(t); }
@@ -349,13 +400,24 @@ export component SettingsWindow inherits Window {
             }
         }
 
+        // Bottom actions
         HorizontalLayout {
-            padding-top: 2px;
-            spacing: 8px;
-            Button { text: root.is_zh ? "恢复默认" : "Defaults"; clicked => { root.reset_defaults(); } }
-            Button { text: root.is_zh ? "关于" : "About"; clicked => { root.open_about(); } }
+            padding-top: Theme.space-1;
+            spacing: Theme.space-2;
+            AppButton {
+                text: root.is_zh ? "恢复默认" : "Defaults";
+                clicked => { root.reset_defaults(); }
+            }
+            AppButton {
+                text: root.is_zh ? "关于" : "About";
+                clicked => { root.open_about(); }
+            }
             Rectangle { horizontal-stretch: 1; }
-            Button { text: root.is_zh ? "最小化到托盘" : "Hide"; primary: true; clicked => { root.request_close(); } }
+            AppButton {
+                text: root.is_zh ? "最小化到托盘" : "Hide";
+                primary: true;
+                clicked => { root.request_close(); }
+            }
         }
     }
 }
@@ -364,23 +426,72 @@ export component AboutWindow inherits Window {
     title: root.is_zh ? "关于 NiScroll" : "About NiScroll";
     icon: @image-url("../resources/app.png");
     default-font-family: root.is_macos ? "Hiragino Sans GB" : "";
-    width: 340px;
-    background: #ffffff;
+    width: 320px;
+    height: 224px;
+    background: Theme.bg-window;
+
     in-out property <bool> is_zh: true;
     in-out property <bool> is_macos: false;
-    in-out property <string> version: "v1.0.0";
+    in-out property <string> version: "1.2.2";
     callback request_close(); callback open_github(); callback open_telegram();
+
     VerticalLayout {
-        spacing: 8px; padding: 14px;
-        Text { text: "NiScroll " + root.version; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
+        padding: Theme.space-4;
+        spacing: Theme.space-2;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../resources/app.png");
+                width: Theme.icon-about;
+                height: Theme.icon-about;
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+                image-fit: contain;
+            }
+        }
         Text {
-            text: root.is_zh ? "SmoothScroll 风格的全局平滑滚动工具" : "SmoothScroll-style system-wide smooth scrolling";
-            font-size: 12px; color: #57606a; horizontal-alignment: center;
+            text: "NiScroll";
+            font-size: Theme.font-lg;
+            font-weight: 600;
+            color: Theme.text-primary;
+            horizontal-alignment: center;
+            overflow: elide;
         }
         HorizontalLayout {
-            Rectangle { horizontal-stretch: 1; }
-            Button { width: 80px; text: root.is_zh ? "关闭" : "Close"; clicked => { root.request_close(); } }
-            Rectangle { horizontal-stretch: 1; }
+            spacing: Theme.space-1;
+            alignment: center;
+            Text {
+                text: root.is_zh ? "版本" : "Version";
+                font-size: Theme.font-sm;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Text {
+                text: root.version;
+                font-size: Theme.font-sm;
+                font-family: Theme.font-mono;
+                color: Theme.text-secondary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: root.is_zh ? "SmoothScroll 风格的全局平滑滚动工具" : "SmoothScroll-style system-wide smooth scrolling";
+            font-size: Theme.font-sm;
+            color: Theme.text-secondary;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            padding-top: Theme.space-2;
+            alignment: center;
+            AppButton {
+                text: root.is_zh ? "关闭" : "Close";
+                clicked => { root.request_close(); }
+            }
         }
     }
 }

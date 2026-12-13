@@ -119,6 +119,9 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
 
     let ui = UiHandles { settings: settings.as_weak(), about: about.as_weak(), config: config.clone() };
     crate::tray::start(ui)?;
+    if std::env::args().any(|a| a == "--show-settings") {
+        let _ = settings.show();
+    }
     let _ = slint::run_event_loop_until_quit();
 
     engine::request_exit();
