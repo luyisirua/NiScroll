@@ -1,5 +1,4 @@
 use crate::engine::ScrollConfig;
-use slint::ComponentHandle;
 use std::error::Error;
 use std::sync::Arc;
 
@@ -7,19 +6,29 @@ slint::include_modules!();
 
 #[derive(Clone)]
 pub(crate) struct UiHandles {
-    pub(crate) settings: slint::Weak<SettingsWindow>,
-    pub(crate) about: slint::Weak<AboutWindow>,
     pub(crate) config: Arc<ScrollConfig>,
 }
 
 impl UiHandles {
     pub fn show_settings(&self) {
         let cfg = self.config.clone();
-        let _ = self.settings.upgrade_in_event_loop(move |win| { sync_settings(&win, &cfg); let _ = win.show(); });
+        let _ = slint::invoke_from_event_loop(move || {
+            crate::app::open_settings(cfg);
+        });
     }
+
     pub fn show_about(&self) {
         let cfg = self.config.clone();
-        let _ = self.about.upgrade_in_event_loop(move |win| { win.set_is_zh(cfg.is_zh()); let _ = win.show(); });
+        let _ = slint::invoke_from_event_loop(move || {
+            crate::app::open_about(cfg);
+        });
+    }
+
+    pub fn sync_settings_if_open(&self) {
+        let cfg = self.config.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            crate::app::sync_open_settings(&cfg);
+        });
     }
 }
 
@@ -40,11 +49,13 @@ pub(crate) fn sync_settings(win: &SettingsWindow, cfg: &ScrollConfig) {
     win.set_reverse_trackpad(s.reverse_trackpad);
     win.set_reverse_mouse(s.reverse_mouse);
     win.set_excluded_apps(s.excluded_text().into());
+    win.set_included_apps(s.included_text().into());
     win.set_builtin_exclusions(s.builtin_exclusions);
     win.set_launchpad_smooth(s.is_launchpad_smooth());
     #[cfg(target_os = "windows")]
     {
         win.set_is_macos(false);
+        win.set_accessibility_granted(true);
         win.set_auto_start(crate::windows::is_autostart_enabled());
         let hz = crate::windows::query_display_hz();
         cfg.set_detected_hz(hz);
@@ -53,6 +64,7 @@ pub(crate) fn sync_settings(win: &SettingsWindow, cfg: &ScrollConfig) {
     #[cfg(target_os = "macos")]
     {
         win.set_is_macos(true);
+        win.set_accessibility_granted(crate::macos::is_accessibility_trusted());
         win.set_auto_start(crate::macos::is_autostart_enabled());
         let hz = crate::macos::query_display_hz();
         cfg.set_detected_hz(hz);

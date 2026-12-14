@@ -9,8 +9,15 @@
 //! * 方向反转时清空队列，立即响应。
 
 /// Windows 的一格滚轮 = 120 单位。浏览器等应用一格约滚动 100px，所以 1px ≈ 1.2 单位。
+#[allow(dead_code)]
 pub(crate) const WHEEL_DELTA: f64 = 120.0;
+#[allow(dead_code)]
 pub(crate) const UNITS_PER_PX: f64 = WHEEL_DELTA / 100.0;
+
+/// 活跃动画片段上限：自由飞轮高速输入时合并溢出片段，保证总位移精确且内存 O(1) 有界。
+const MAX_SEGMENTS: usize = 64;
+/// e^-1 常量，避免在每帧每段热路径上重复计算 (-1.0f64).exp()。
+const INV_E: f64 = 0.36787944117144233;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Params {
@@ -36,6 +43,7 @@ impl Default for Params {
     }
 }
 
+#[inline]
 fn pulse_raw(x: f64, scale: f64) -> f64 {
     let x = x * scale;
     if x < 1.0 {
@@ -43,13 +51,14 @@ fn pulse_raw(x: f64, scale: f64) -> f64 {
         x - (1.0 - (-x).exp())
     } else {
         // 尾部：速度按 e^-x 衰减
-        let start = (-1.0f64).exp();
         let expx = 1.0 - (-(x - 1.0)).exp();
-        start + expx * (1.0 - start)
+        INV_E + expx * (1.0 - INV_E)
     }
 }
 
 /// SmoothScroll 的 pulse 缓动，归一化到 [0, 1]。
+#[cfg_attr(not(test), allow(dead_code))]
+#[inline]
 pub(crate) fn pulse(x: f64, tail_head_ratio: f64) -> f64 {
     if x >= 1.0 {
         return 1.0;
@@ -80,6 +89,7 @@ impl Axis {
     pub const DEFAULT: Axis = Axis { queue: Vec::new(), direction: 0, last_input_ms: None, carry: 0.0 };
 
     /// `notches`：带符号的滚轮格数（Windows 为 delta / 120）。使用默认 Windows 换算系数。
+    #[allow(dead_code)]
     pub fn push(&mut self, notches: f64, now_ms: f64, p: &Params) {
         self.push_scaled(notches, now_ms, p, UNITS_PER_PX);
     }
@@ -112,6 +122,13 @@ impl Axis {
         }
         self.last_input_ms = Some(now_ms);
 
+        if self.queue.len() >= MAX_SEGMENTS {
+            // 队列满时并入最新片段，维持总位移精确并避免堆无限扩张
+            if let Some(last) = self.queue.last_mut() {
+                last.total += amount;
+                return;
+            }
+        }
         self.queue.push(Segment { total: amount, done: 0.0, start_ms: now_ms });
     }
 
@@ -121,18 +138,28 @@ impl Axis {
             return 0;
         }
         let dur = p.animation_ms.max(1.0);
+        let inv_dur = 1.0 / dur;
+        // 将归一化分母外提到循环外：整帧只算一次 pulse_raw(1.0, scale)
+        let scale = p.tail_head_ratio.max(0.0) + 1.0;
+        let inv_norm = if p.easing { 1.0 / pulse_raw(1.0, scale) } else { 1.0 };
+
         let mut sum = 0.0;
         self.queue.retain_mut(|seg| {
             let elapsed = now_ms - seg.start_ms;
-            let finished = elapsed >= dur;
-            let mut pos = if finished { 1.0 } else { (elapsed / dur).max(0.0) };
-            if p.easing {
-                pos = pulse(pos, p.tail_head_ratio);
+            if elapsed >= dur {
+                sum += seg.total - seg.done;
+                seg.done = seg.total;
+                return false;
             }
+            if elapsed <= 0.0 {
+                return true;
+            }
+            let raw_t = elapsed * inv_dur;
+            let pos = if p.easing { pulse_raw(raw_t, scale) * inv_norm } else { raw_t };
             let target = seg.total * pos;
             sum += target - seg.done;
             seg.done = target;
-            !finished
+            true
         });
 
         self.carry += sum;
@@ -167,6 +194,11 @@ pub(crate) struct Scroller {
 impl Scroller {
     pub fn is_active(&self) -> bool {
         self.vertical.is_active() || self.horizontal.is_active()
+    }
+
+    pub fn clear(&mut self) {
+        self.vertical.clear();
+        self.horizontal.clear();
     }
 }
 
@@ -226,5 +258,18 @@ mod tests {
         a.push(-1.0, 60.0, &p);
         let total = run(&mut a, &p, 60.0, 2000.0, 7.0);
         assert_eq!(total, -120);
+    }
+
+    #[test]
+    fn bounded_queue_preserves_exact_total_distance() {
+        let p = Params { accel_max: 1.0, animation_ms: 500.0, ..Params::default() };
+        let mut a = Axis::default();
+        for i in 0..100 {
+            a.push(1.0, i as f64, &p);
+        }
+        assert!(a.queue.len() <= MAX_SEGMENTS);
+        let total = run(&mut a, &p, 100.0, 1000.0, 1000.0 / 120.0);
+        assert_eq!(total, 100 * 120);
+        assert!(!a.is_active());
     }
 }

@@ -63,14 +63,15 @@ System-wide smooth mouse wheel scrolling for Windows and macOS, modeled after Sm
 
 ### 从源码构建
 
-需要 Rust 工具链（MSVC）。
+需要 Rust 工具链（Windows 使用 MSVC，macOS 需安装 Xcode Command Line Tools）。
 
-```
+```bash
 cargo build --release
 cargo test
 ```
 
-产物位于 `target/release/NiScroll.exe`。`resources/app.res` 是由 `resources/app.rc` 预编译的图标资源。
+- Windows：产物位于 `target/release/NiScroll.exe`。`resources/app.res` 是由 `resources/app.rc` 预编译的图标资源。
+- macOS：运行 `./scripts/package-macos.sh` 可自动构建并打包 `dist/NiScroll.app` 与 `.dmg` 安装包。
 
 ### 工作原理
 
@@ -140,14 +141,15 @@ Both use plain `key=value` lines.
 
 ### Build from source
 
-Requires the Rust toolchain (MSVC).
+Requires the Rust toolchain (MSVC on Windows, Xcode Command Line Tools on macOS).
 
-```
+```bash
 cargo build --release
 cargo test
 ```
 
-The binary is `target/release/NiScroll.exe`. `resources/app.res` is the icon resource precompiled from `resources/app.rc`.
+- Windows: the binary is `target/release/NiScroll.exe`. `resources/app.res` is the icon resource precompiled from `resources/app.rc`.
+- macOS: run `./scripts/package-macos.sh` to build and package `dist/NiScroll.app` and the `.dmg` installer.
 
 ### How it works
 

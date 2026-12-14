@@ -1,5 +1,4 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
-#![allow(non_snake_case, non_camel_case_types, dead_code)]
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 compile_error!("NiScroll currently supports Windows and macOS.");
@@ -24,5 +23,8 @@ mod tray_windows;
 mod tray_macos;
 
 fn main() {
-    let _ = app::run();
+    if let Err(e) = app::run() {
+        eprintln!("NiScroll error: {e}");
+        std::process::exit(1);
+    }
 }

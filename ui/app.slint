@@ -143,11 +143,15 @@ export component SettingsWindow inherits Window {
     in-out property <bool> reverse_horizontal: false;
     in-out property <bool> reverse_trackpad: false;
     in-out property <bool> reverse_mouse: true;
+    in-out property <bool> accessibility_granted: true;
     in-out property <string> excluded_apps: "";
+    in-out property <string> included_apps: "";
     in-out property <bool> builtin_exclusions: true;
     in-out property <bool> launchpad_smooth: false;
     in-out property <string> refresh_info: "60 Hz";
 
+    callback open_accessibility_settings();
+    callback clear_included_apps();
     callback builtin_exclusions_changed(bool);
     callback launchpad_smooth_changed(bool);
     callback lang_selected(string);
@@ -175,39 +179,25 @@ export component SettingsWindow inherits Window {
         spacing: Theme.space-2;
         alignment: start;
 
-        // Top bar
-        HorizontalLayout {
-            spacing: Theme.space-2;
-            Text {
-                horizontal-stretch: 1;
-                text: root.is_zh ? "NiScroll 平滑滚动" : "NiScroll";
-                font-size: Theme.font-lg;
-                font-weight: 600;
-                color: Theme.text-primary;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-            Rectangle {
-                horizontal-stretch: 0;
-                vertical-stretch: 0;
-                height: Theme.badge-h;
-                background: Theme.accent-subtle;
-                border-radius: Theme.radius-sm;
-                border-width: Theme.border-w;
-                border-color: Theme.border-subtle;
-                HorizontalLayout {
-                    padding-left: Theme.space-2;
-                    padding-right: Theme.space-2;
-                    alignment: center;
-                    Text {
-                        text: root.refresh_info;
-                        font-size: Theme.font-sm;
-                        font-family: Theme.font-mono;
-                        font-weight: 600;
-                        color: Theme.accent;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
+        if root.is_macos && !root.accessibility_granted: Card {
+            border-color: Theme.danger;
+            HorizontalLayout {
+                padding: Theme.space-2;
+                spacing: Theme.space-2;
+                alignment: stretch;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.is_zh ? "未授予辅助功能权限，平滑滚动暂未生效" : "Accessibility permission required for smoothing";
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    color: Theme.danger;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                AppButton {
+                    text: root.is_zh ? "前往授权" : "Grant";
+                    primary: true;
+                    clicked => { root.open_accessibility_settings(); }
                 }
             }
         }
@@ -397,6 +387,21 @@ export component SettingsWindow inherits Window {
                     accepted(t) => { root.excluded_apps = t; root.excluded_apps_changed(t); }
                     edited(t) => { root.excluded_apps = t; root.excluded_apps_changed(t); }
                 }
+                if root.included_apps != "": HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: (root.is_zh ? "强制平滑（覆盖内置）：" : "Force smooth (overrides built-in): ") + root.included_apps;
+                        font-size: Theme.font-sm;
+                        color: Theme.text-secondary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    AppButton {
+                        text: root.is_zh ? "清空" : "Clear";
+                        clicked => { root.clear_included_apps(); }
+                    }
+                }
             }
         }
 
@@ -413,6 +418,29 @@ export component SettingsWindow inherits Window {
                 clicked => { root.open_about(); }
             }
             Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                horizontal-stretch: 0;
+                vertical-stretch: 0;
+                height: Theme.control-h;
+                background: Theme.accent-subtle;
+                border-radius: Theme.radius-md;
+                border-width: Theme.border-w;
+                border-color: Theme.border-subtle;
+                HorizontalLayout {
+                    padding-left: Theme.space-2;
+                    padding-right: Theme.space-2;
+                    alignment: center;
+                    Text {
+                        text: root.refresh_info;
+                        font-size: Theme.font-sm;
+                        font-family: Theme.font-mono;
+                        font-weight: 600;
+                        color: Theme.accent;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
             AppButton {
                 text: root.is_zh ? "最小化到托盘" : "Hide";
                 primary: true;
@@ -426,14 +454,14 @@ export component AboutWindow inherits Window {
     title: root.is_zh ? "关于 NiScroll" : "About NiScroll";
     icon: @image-url("../resources/app.png");
     default-font-family: root.is_macos ? "Hiragino Sans GB" : "";
-    width: 320px;
-    height: 224px;
+    width: 300px;
+    height: 196px;
     background: Theme.bg-window;
 
     in-out property <bool> is_zh: true;
     in-out property <bool> is_macos: false;
-    in-out property <string> version: "1.2.2";
-    callback request_close(); callback open_github(); callback open_telegram();
+    in-out property <string> version: "1.2.3";
+    callback request_close();
 
     VerticalLayout {
         padding: Theme.space-4;
@@ -477,13 +505,6 @@ export component AboutWindow inherits Window {
                 vertical-alignment: center;
                 overflow: elide;
             }
-        }
-        Text {
-            text: root.is_zh ? "SmoothScroll 风格的全局平滑滚动工具" : "SmoothScroll-style system-wide smooth scrolling";
-            font-size: Theme.font-sm;
-            color: Theme.text-secondary;
-            horizontal-alignment: center;
-            overflow: elide;
         }
         HorizontalLayout {
             padding-top: Theme.space-2;

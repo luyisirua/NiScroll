@@ -1,12 +1,19 @@
-﻿use crate::scroller::Params;
+use crate::scroller::Params;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 static CONFIG: OnceLock<Arc<ScrollConfig>> = OnceLock::new();
 static EXIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SAVE_WRITER_STARTED: OnceLock<()> = OnceLock::new();
+static SAVE_MUTEX: Mutex<bool> = Mutex::new(false);
+static SAVE_CV: Condvar = Condvar::new();
+
+/// 配置落盘防抖间隔：拖动滑块或编辑排除列表时合并频繁写盘
+const SAVE_DEBOUNCE_MS: u64 = 350;
 
 /// 与 SmoothScroll (Windows) 默认值保持一致
 pub(crate) mod defaults {
@@ -87,9 +94,13 @@ pub(crate) const BUILTIN_EXCLUSIONS: &[&str] = &[
 
 #[cfg(target_os = "macos")]
 pub(crate) const BUILTIN_EXCLUSIONS: &[&str] = &[
-    // PDF / 电子书阅读器
+    // PDF / 电子书阅读器（同时覆盖英文 .app 名、进程名与常见 Bundle ID，避免中文系统失配）
+    "com.apple.preview",
     "preview",
+    "net.sourceforge.skim-app.skim",
     "skim",
+    "com.adobe.reader",
+    "com.adobe.acrobat.pro",
     "adobe acrobat",
     "adobe reader",
     "adobeacrobat",
@@ -102,10 +113,12 @@ pub(crate) const BUILTIN_EXCLUSIONS: &[&str] = &[
     "qview",
     "lilyview",
     // 远程桌面
+    "com.microsoft.rdc.macos",
     "microsoft remote desktop",
     "windows app",
     // 启动台 / 程序坞（翻页式滚动）
     "launchpad",
+    "com.apple.dock",
     "dock",
 ];
 
@@ -171,6 +184,8 @@ fn normalize_rule(raw: &str) -> Option<String> {
             name = "launchpad".to_string();
         } else if name == "程序坞" {
             name = "dock".to_string();
+        } else if name == "预览" {
+            name = "preview".to_string();
         }
     }
     Some(match class {
@@ -191,7 +206,7 @@ pub(crate) fn parse_app_list(text: &str) -> Vec<String> {
     out
 }
 
-/// `exe` 为小写进程名，`classes` 为鼠标下窗口及其祖先窗口的小写类名
+/// `exe` 为小写进程名/应用标识，`classes` 为鼠标下窗口及其祖先窗口的小写类名
 fn rule_matches(rule: &str, exe: &str, classes: &[String]) -> bool {
     match rule.split_once(':') {
         Some((e, c)) => e == exe && classes.iter().any(|k| k == c),
@@ -201,13 +216,26 @@ fn rule_matches(rule: &str, exe: &str, classes: &[String]) -> bool {
 
 impl Settings {
     pub fn is_excluded(&self, exe: &str, classes: &[String]) -> bool {
-        if self.excluded_apps.iter().any(|r| rule_matches(r, exe, classes)) {
+        self.is_excluded_any(&[exe], classes)
+    }
+
+    /// 针对同一目标应用的多个候选标识（如 macOS 的 `.app` 名、进程名、本地化显示名）进行匹配：
+    /// 优先级：用户手动排除 > 用户强制平滑（覆盖内置） > 内置排除名单
+    pub fn is_excluded_any(&self, names: &[&str], classes: &[String]) -> bool {
+        if names.iter().any(|&exe| {
+            !exe.is_empty() && self.excluded_apps.iter().any(|r| rule_matches(r, exe, classes))
+        }) {
             return true;
         }
-        if self.included_apps.iter().any(|r| rule_matches(r, exe, classes)) {
+        if names.iter().any(|&exe| {
+            !exe.is_empty() && self.included_apps.iter().any(|r| rule_matches(r, exe, classes))
+        }) {
             return false;
         }
-        self.builtin_exclusions && BUILTIN_EXCLUSIONS.iter().any(|r| rule_matches(r, exe, classes))
+        self.builtin_exclusions
+            && names.iter().any(|&exe| {
+                !exe.is_empty() && BUILTIN_EXCLUSIONS.iter().any(|r| rule_matches(r, exe, classes))
+            })
     }
 
     /// 托盘“一键切换”：返回切换后是否处于排除状态
@@ -231,6 +259,7 @@ impl Settings {
     pub fn included_text(&self) -> String {
         self.included_apps.join(", ")
     }
+
     pub fn clamp(&mut self) {
         let c = |v: f64, (lo, hi): (f64, f64), def: f64| if v.is_finite() { v.clamp(lo, hi) } else { def };
         self.step_px = c(self.step_px, limits::STEP_PX, defaults::STEP_PX);
@@ -261,12 +290,14 @@ impl Settings {
 
     pub fn set_launchpad_smooth(&mut self, smooth: bool) {
         if smooth {
-            self.excluded_apps.retain(|r| r != "launchpad" && r != "dock");
+            self.excluded_apps
+                .retain(|r| r != "launchpad" && r != "dock" && r != "com.apple.dock");
             if self.is_excluded("launchpad", &[]) && !self.included_apps.iter().any(|r| r == "launchpad") {
                 self.included_apps.push("launchpad".to_string());
             }
         } else {
-            self.included_apps.retain(|r| r != "launchpad" && r != "dock");
+            self.included_apps
+                .retain(|r| r != "launchpad" && r != "dock" && r != "com.apple.dock");
             if !self.is_excluded("launchpad", &[]) && !self.excluded_apps.iter().any(|r| r == "launchpad") {
                 self.excluded_apps.push("launchpad".to_string());
             }
@@ -274,6 +305,7 @@ impl Settings {
     }
 
     /// 返回当前设备是否需要翻转 `(垂直, 水平)`
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn should_reverse(&self, is_trackpad: bool) -> (bool, bool) {
         let device_match = if is_trackpad {
             self.reverse_trackpad
@@ -358,26 +390,147 @@ impl Settings {
     }
 }
 
+/// 热路径无锁布尔配置快照（由单个 AtomicU32 解码，钩子回调零 Mutex 争用）
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FastFlags(u32);
+
+impl FastFlags {
+    const SMOOTH_ENABLED: u32 = 1 << 0;
+    const IS_ZH: u32 = 1 << 1;
+    const SHIFT_HORIZONTAL: u32 = 1 << 2;
+    const HORIZONTAL_SMOOTH: u32 = 1 << 3;
+    const REVERSE_VERTICAL: u32 = 1 << 4;
+    const REVERSE_HORIZONTAL: u32 = 1 << 5;
+    const REVERSE_TRACKPAD: u32 = 1 << 6;
+    const REVERSE_MOUSE: u32 = 1 << 7;
+
+    pub(crate) fn pack(s: &Settings) -> u32 {
+        let mut bits = 0u32;
+        if s.smooth_enabled { bits |= Self::SMOOTH_ENABLED; }
+        if s.is_zh { bits |= Self::IS_ZH; }
+        if s.shift_horizontal { bits |= Self::SHIFT_HORIZONTAL; }
+        if s.horizontal_smooth { bits |= Self::HORIZONTAL_SMOOTH; }
+        if s.reverse_vertical { bits |= Self::REVERSE_VERTICAL; }
+        if s.reverse_horizontal { bits |= Self::REVERSE_HORIZONTAL; }
+        if s.reverse_trackpad { bits |= Self::REVERSE_TRACKPAD; }
+        if s.reverse_mouse { bits |= Self::REVERSE_MOUSE; }
+        bits
+    }
+
+    #[inline] pub fn smooth_enabled(self) -> bool { (self.0 & Self::SMOOTH_ENABLED) != 0 }
+    #[inline] pub fn is_zh(self) -> bool { (self.0 & Self::IS_ZH) != 0 }
+    #[inline] pub fn shift_horizontal(self) -> bool { (self.0 & Self::SHIFT_HORIZONTAL) != 0 }
+    #[inline] pub fn horizontal_smooth(self) -> bool { (self.0 & Self::HORIZONTAL_SMOOTH) != 0 }
+
+    #[inline]
+    pub fn should_reverse(self, is_trackpad: bool) -> (bool, bool) {
+        let dev = if is_trackpad {
+            (self.0 & Self::REVERSE_TRACKPAD) != 0
+        } else {
+            (self.0 & Self::REVERSE_MOUSE) != 0
+        };
+        if !dev {
+            return (false, false);
+        }
+        (
+            (self.0 & Self::REVERSE_VERTICAL) != 0,
+            (self.0 & Self::REVERSE_HORIZONTAL) != 0,
+        )
+    }
+}
+
+/// 平台无关的滚轮路由决策结果（便于跨平台复用逻辑与纯函数单测）
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ScrollDecision {
+    /// 原样放行（但按需对垂直/水平轴执行方向翻转）
+    Pass { rev_v: bool, rev_h: bool },
+    /// 拦截并送入垂直平滑动画队列（参数为已处理方向的带符号格数）
+    SmoothVertical(f64),
+    /// 拦截并送入水平平滑动画队列（参数为已处理方向的带符号格数）
+    SmoothHorizontal(f64),
+}
+
+/// 纯函数滚轮路由核心：给定标志位、设备类型、修饰键、排除态及原始轴增量，输出路由决策
+#[inline]
+pub(crate) fn decide_scroll_route(
+    flags: FastFlags,
+    is_trackpad: bool,
+    excluded: bool,
+    modifier_pass: bool,
+    shift_down: bool,
+    vertical_notches: f64,
+    horizontal_notches: f64,
+    invert_shift_vertical: bool,
+) -> ScrollDecision {
+    let (rev_v, rev_h) = flags.should_reverse(is_trackpad);
+    if is_trackpad || !flags.smooth_enabled() || excluded || modifier_pass {
+        return ScrollDecision::Pass { rev_v, rev_h };
+    }
+
+    let apply_rev = |n: f64, rev: bool| if rev { -n } else { n };
+
+    if shift_down {
+        if horizontal_notches != 0.0 {
+            return if flags.horizontal_smooth() {
+                ScrollDecision::SmoothHorizontal(apply_rev(horizontal_notches, rev_h))
+            } else {
+                ScrollDecision::Pass { rev_v: false, rev_h }
+            };
+        }
+        if vertical_notches != 0.0 {
+            return if flags.shift_horizontal() && flags.horizontal_smooth() {
+                let base = if invert_shift_vertical { -vertical_notches } else { vertical_notches };
+                ScrollDecision::SmoothHorizontal(apply_rev(base, rev_h))
+            } else {
+                ScrollDecision::Pass { rev_v, rev_h: false }
+            };
+        }
+        return ScrollDecision::Pass { rev_v: false, rev_h: false };
+    }
+
+    if vertical_notches != 0.0 {
+        ScrollDecision::SmoothVertical(apply_rev(vertical_notches, rev_v))
+    } else if horizontal_notches != 0.0 {
+        if flags.horizontal_smooth() {
+            ScrollDecision::SmoothHorizontal(apply_rev(horizontal_notches, rev_h))
+        } else {
+            ScrollDecision::Pass { rev_v: false, rev_h }
+        }
+    } else {
+        ScrollDecision::Pass { rev_v: false, rev_h: false }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ScrollConfig {
     settings: Mutex<Settings>,
-    /// 每次修改设置都会自增，供钩子线程失效缓存
+    /// 布尔开关的无锁镜像，供输入钩子热路径零锁读取
+    flags: AtomicU32,
+    /// 每次修改设置都会自增，供钩子线程与动画线程失效缓存
     generation: AtomicU64,
     detected_hz: AtomicU32,
+    /// 是否有尚未落盘的配置变更
+    dirty: AtomicBool,
 }
 
 impl ScrollConfig {
     pub fn new() -> Self {
+        let existed = Self::config_path().map(|p| p.exists()).unwrap_or(false);
         let settings = Self::config_path()
             .and_then(|p| fs::read_to_string(p).ok())
             .map(|t| Settings::from_text(&t))
             .unwrap_or_default();
+        let flags = FastFlags::pack(&settings);
         let this = Self {
             settings: Mutex::new(settings),
-            generation: AtomicU64::new(0),
+            flags: AtomicU32::new(flags),
+            generation: AtomicU64::new(1),
             detected_hz: AtomicU32::new(60),
+            dirty: AtomicBool::new(!existed),
         };
-        this.save_to_disk();
+        if !existed {
+            this.flush_to_disk();
+        }
         this
     }
 
@@ -392,13 +545,41 @@ impl ScrollConfig {
         }
     }
 
-    fn save_to_disk(&self) {
+    fn write_to_disk_now(&self) {
         let Some(path) = Self::config_path() else { return; };
         if let Some(p) = path.parent() {
             let _ = fs::create_dir_all(p);
         }
         let text = self.read(|s| s.to_text());
-        let _ = fs::write(path, text);
+        // 原子写入：先写临时文件再 rename，避免异常退出导致 config.txt 截断损坏
+        let tmp = path.with_extension("txt.tmp");
+        if fs::write(&tmp, &text).is_ok() {
+            if fs::rename(&tmp, &path).is_err() {
+                let _ = fs::write(&path, &text);
+                let _ = fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = fs::write(&path, &text);
+        }
+    }
+
+    /// 立即将待落盘的配置变更刷入磁盘（窗口关闭或程序退出时调用）
+    pub fn flush_to_disk(&self) {
+        if self.dirty.swap(false, Ordering::AcqRel) {
+            self.write_to_disk_now();
+        }
+    }
+
+    fn schedule_save(&self) {
+        self.dirty.store(true, Ordering::Release);
+        if SAVE_WRITER_STARTED.get().is_some() {
+            if let Ok(mut pending) = SAVE_MUTEX.lock() {
+                *pending = true;
+                SAVE_CV.notify_one();
+            }
+        } else {
+            self.flush_to_disk();
+        }
     }
 
     /// 读取设置（持锁时间极短，钩子线程中也可安全调用）
@@ -407,15 +588,17 @@ impl ScrollConfig {
         f(&guard)
     }
 
-    /// 修改设置、自动约束取值范围并写入磁盘
+    /// 修改设置、自动约束取值范围、同步无锁位图并触发防抖落盘
     pub fn update(&self, f: impl FnOnce(&mut Settings)) {
-        {
+        let packed = {
             let mut guard = self.settings.lock().unwrap_or_else(|e| e.into_inner());
             f(&mut guard);
             guard.clamp();
-        }
-        self.generation.fetch_add(1, Ordering::Relaxed);
-        self.save_to_disk();
+            FastFlags::pack(&guard)
+        };
+        self.flags.store(packed, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
+        self.schedule_save();
     }
 
     pub fn reset_defaults(&self) {
@@ -431,6 +614,10 @@ impl ScrollConfig {
         });
     }
 
+    pub fn clear_included_apps(&self) {
+        self.update(|s| s.included_apps.clear());
+    }
+
     /// 切换某程序的平滑状态，返回切换后是否被排除
     pub fn toggle_app(&self, exe: &str) -> bool {
         let mut result = false;
@@ -443,17 +630,55 @@ impl ScrollConfig {
     }
 
     pub fn snapshot(&self) -> Settings { self.read(|s| s.clone()) }
-    pub fn generation(&self) -> u64 { self.generation.load(Ordering::Relaxed) }
-    pub fn smooth_enabled(&self) -> bool { self.read(|s| s.smooth_enabled) }
-    pub fn is_zh(&self) -> bool { self.read(|s| s.is_zh) }
+    #[inline] pub fn fast_flags(&self) -> FastFlags { FastFlags(self.flags.load(Ordering::Acquire)) }
+    #[inline] pub fn generation(&self) -> u64 { self.generation.load(Ordering::Acquire) }
+    #[inline] pub fn is_zh(&self) -> bool { self.fast_flags().is_zh() }
     pub fn params(&self) -> Params { self.read(|s| s.params()) }
     pub fn detected_hz(&self) -> u32 { self.detected_hz.load(Ordering::Relaxed).max(30) }
     pub fn set_detected_hz(&self, hz: u32) { self.detected_hz.store(hz.clamp(30, 500), Ordering::Relaxed); }
 }
 
-pub(crate) fn init_config(cfg: Arc<ScrollConfig>) { let _ = CONFIG.set(cfg); }
+pub(crate) fn init_config(cfg: Arc<ScrollConfig>) {
+    let _ = CONFIG.set(cfg.clone());
+    let _ = SAVE_WRITER_STARTED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("niscroll-config-saver".into())
+            .spawn(move || {
+                loop {
+                    {
+                        let Ok(mut pending) = SAVE_MUTEX.lock() else { break; };
+                        while !*pending && !should_exit() {
+                            let Ok(g) = SAVE_CV.wait(pending) else { return; };
+                            pending = g;
+                        }
+                        if should_exit() {
+                            break;
+                        }
+                        // 防抖窗口：等待 350ms 合并连续的滑块/输入变更；退出时立即唤醒刷盘
+                        *pending = false;
+                        let _ = SAVE_CV.wait_timeout_while(
+                            pending,
+                            Duration::from_millis(SAVE_DEBOUNCE_MS),
+                            |_| !should_exit(),
+                        );
+                    }
+                    cfg.flush_to_disk();
+                }
+                cfg.flush_to_disk();
+            });
+    });
+}
+
 pub(crate) fn config() -> &'static ScrollConfig { CONFIG.get().expect("Config not initialized") }
-pub(crate) fn request_exit() { EXIT_REQUESTED.store(true, Ordering::Relaxed); }
+
+pub(crate) fn request_exit() {
+    EXIT_REQUESTED.store(true, Ordering::Relaxed);
+    if let Ok(mut pending) = SAVE_MUTEX.lock() {
+        *pending = true;
+        SAVE_CV.notify_one();
+    }
+}
+
 pub(crate) fn should_exit() -> bool { EXIT_REQUESTED.load(Ordering::Relaxed) }
 
 #[cfg(test)]
@@ -478,7 +703,7 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         {
-            s.excluded_apps = parse_app_list("Preview.app, /Applications/Skim.app; Firefox, 启动台");
+            s.excluded_apps = parse_app_list("Preview.app, /Applications/Skim.app; Firefox, 启动台, 预览");
             let t = Settings::from_text(&s.to_text());
             assert_eq!(t.step_px, 150.0);
             assert!(t.reverse_vertical && t.reverse_horizontal && t.reverse_trackpad && !t.reverse_mouse);
@@ -524,6 +749,18 @@ mod tests {
         assert!(s.included_apps.is_empty());
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn localized_macos_preview_matches_builtin_via_aliases() {
+        let mut s = Settings::default();
+        // 中文 macOS 下 kCGWindowOwnerName 为 "预览"，通过 proc_pidpath 补充的 "preview" 仍能命中内置排除
+        assert!(s.is_excluded_any(&["preview", "预览"], &[]));
+        assert!(s.is_excluded_any(&["com.apple.preview", "预览"], &[]));
+        // 强制平滑覆盖内置名单后应放行平滑
+        s.included_apps.push("preview".into());
+        assert!(!s.is_excluded_any(&["preview", "预览"], &[]));
+    }
+
     #[test]
     fn clamps_garbage() {
         let s = Settings::from_text("step_px=99999\naccel_max=-3\nanimation_ms=abc");
@@ -562,5 +799,51 @@ mod tests {
         assert_eq!(s.excluded_apps, vec!["chrome"]);
         assert!(!s.toggle_app("chrome"));
         assert!(s.excluded_apps.is_empty());
+    }
+
+    #[test]
+    fn decide_scroll_route_matrix() {
+        let mut s = Settings::default();
+        s.smooth_enabled = true;
+        s.shift_horizontal = true;
+        s.horizontal_smooth = true;
+        s.reverse_vertical = true;
+        s.reverse_horizontal = false;
+        s.reverse_mouse = true;
+        s.reverse_trackpad = false;
+        let f = FastFlags(FastFlags::pack(&s));
+
+        // 1. 触控板直接放行且不翻转（reverse_trackpad = false）
+        assert_eq!(
+            decide_scroll_route(f, true, false, false, false, 1.0, 0.0, false),
+            ScrollDecision::Pass { rev_v: false, rev_h: false }
+        );
+        // 2. 修饰键（Cmd/Ctrl）直接放行，遵循鼠标垂直翻转
+        assert_eq!(
+            decide_scroll_route(f, false, false, true, false, 1.0, 0.0, false),
+            ScrollDecision::Pass { rev_v: true, rev_h: false }
+        );
+        // 3. 排除程序直接放行，遵循鼠标垂直翻转
+        assert_eq!(
+            decide_scroll_route(f, false, true, false, false, 1.0, 0.0, false),
+            ScrollDecision::Pass { rev_v: true, rev_h: false }
+        );
+        // 4. 正常鼠标垂直滚轮：平滑 + 垂直翻转
+        assert_eq!(
+            decide_scroll_route(f, false, false, false, false, 1.0, 0.0, false),
+            ScrollDecision::SmoothVertical(-1.0)
+        );
+        // 5. Shift + 垂直滚轮 -> 水平平滑（Windows 语义 invert_shift_vertical = true）
+        assert_eq!(
+            decide_scroll_route(f, false, false, false, true, 1.0, 0.0, true),
+            ScrollDecision::SmoothHorizontal(-1.0)
+        );
+        // 6. 关闭 horizontal_smooth 时水平滚轮放行
+        s.horizontal_smooth = false;
+        let f2 = FastFlags(FastFlags::pack(&s));
+        assert_eq!(
+            decide_scroll_route(f2, false, false, false, false, 0.0, 1.0, false),
+            ScrollDecision::Pass { rev_v: false, rev_h: false }
+        );
     }
 }

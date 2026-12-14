@@ -1,4 +1,6 @@
-﻿use crate::tray::UiHandles;
+#![allow(non_snake_case, non_camel_case_types)]
+
+use crate::tray::UiHandles;
 use std::error::Error;
 use std::ffi::c_void;
 use std::mem;
@@ -8,6 +10,7 @@ const ICON_BYTES: &[u8] = include_bytes!("icon_rgba.bin");
 const PM_REMOVE: u32 = 0x0001;
 const QS_ALLINPUT: u32 = 0x04FF;
 
+#[allow(dead_code)]
 #[repr(C)]
 struct MSG {
     hwnd: *mut c_void,
@@ -42,6 +45,8 @@ pub(crate) fn start(ui: UiHandles) -> Result<(), Box<dyn Error>> {
             let exit_item = MenuItem::new("退出 / Exit", true, None);
             let _ = menu.append_items(&[&toggle_item, &settings_item, &about_item, &exit_item]);
             let mut shown: (Option<String>, bool, bool) = (None, false, false);
+            let mut initialized = false;
+            let mut last_gens: (u64, u64) = (u64::MAX, u64::MAX);
 
             let mut builder = TrayIconBuilder::new()
                 .with_tooltip("NiScroll")
@@ -73,14 +78,19 @@ pub(crate) fn start(ui: UiHandles) -> Result<(), Box<dyn Error>> {
                     }
                 }
 
-                // 让“当前程序”菜单项始终反映最近滚动过的程序及其状态
-                {
+                // 双原子版本号守卫：仅在目标程序或配置变更时同步托盘菜单文案
+                let cur_gens = (
+                    crate::windows::last_scrolled_app_gen(),
+                    crate::engine::config().generation(),
+                );
+                if !initialized || cur_gens != last_gens {
+                    last_gens = cur_gens;
                     let cfg = crate::engine::config();
                     let app = crate::windows::last_scrolled_app();
                     let excluded = app.as_deref().map(|a| cfg.is_app_excluded(a)).unwrap_or(false);
                     let zh = cfg.is_zh();
                     let state = (app.clone(), excluded, zh);
-                    if state != shown {
+                    if !initialized || state != shown {
                         match &app {
                             Some(a) => {
                                 let text = match (zh, excluded) {
@@ -93,11 +103,16 @@ pub(crate) fn start(ui: UiHandles) -> Result<(), Box<dyn Error>> {
                                 toggle_item.set_enabled(true);
                             }
                             None => {
-                                toggle_item.set_text(if zh { "当前程序：先滚动一次滚轮" } else { "Scroll once over an app first" });
+                                toggle_item.set_text(if zh {
+                                    "当前程序：先滚动一次滚轮"
+                                } else {
+                                    "Scroll once over an app first"
+                                });
                                 toggle_item.set_enabled(false);
                             }
                         }
                         shown = state;
+                        initialized = true;
                     }
                 }
 
@@ -105,8 +120,7 @@ pub(crate) fn start(ui: UiHandles) -> Result<(), Box<dyn Error>> {
                     if event.id == toggle_item.id() {
                         if let Some(app) = crate::windows::last_scrolled_app() {
                             crate::engine::config().toggle_app(&app);
-                            let cfg = ui.config.clone();
-                            let _ = ui.settings.upgrade_in_event_loop(move |win| crate::tray::sync_settings(&win, &cfg));
+                            ui.sync_settings_if_open();
                         }
                     } else if event.id == settings_item.id() {
                         ui.show_settings();
@@ -127,4 +141,3 @@ pub(crate) fn start(ui: UiHandles) -> Result<(), Box<dyn Error>> {
 
     Ok(())
 }
-

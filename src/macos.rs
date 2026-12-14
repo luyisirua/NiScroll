@@ -1,9 +1,14 @@
+#![allow(non_snake_case, non_camel_case_types)]
+
+use crate::engine::{decide_scroll_route, ScrollDecision};
 use crate::scroller::Scroller;
-use std::ffi::c_void;
-use std::fs;
+use std::ffi::{c_char, c_void};
+use std::fs::{self, File, OpenOptions};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
+use std::process::Command;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -19,6 +24,7 @@ type CFNumberRef = *const c_void;
 type CFBooleanRef = *const c_void;
 type CFTypeRef = *const c_void;
 type CGDisplayModeRef = *mut c_void;
+type CVDisplayLinkRef = *mut c_void;
 type AXUIElementRef = *const c_void;
 type AXError = i32;
 
@@ -40,6 +46,7 @@ type CFStringEncoding = u32;
 const K_CG_HID_EVENT_TAP: CGEventTapLocation = 0;
 const K_CG_HEAD_INSERT_EVENT_TAP: CGEventTapPlacement = 0;
 const K_CG_EVENT_TAP_OPTION_DEFAULT: CGEventTapOptions = 0;
+const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE: i32 = 0;
 
 const K_CG_EVENT_SCROLL_WHEEL: CGEventType = 22;
 const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: CGEventType = 0xFFFF_FFFE;
@@ -68,45 +75,105 @@ const K_CG_NULL_WINDOW_ID: CGWindowID = 0;
 
 const K_CF_STRING_ENCODING_UTF8: CFStringEncoding = 0x0800_0100;
 const K_CF_NUMBER_SINT32_TYPE: CFIndex = 3;
+const K_CV_TIME_IS_INDEFINITE: i32 = 1 << 0;
+
+const LOCK_EX: i32 = 2;
+const LOCK_NB: i32 = 4;
 
 const INJECTED_TAG: i64 = 0x4E49_5343_524F_4C4C;
 const LAUNCH_AGENT_LABEL: &str = "com.niscroll.app";
+const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
 
+static INSTANCE_LOCK: OnceLock<File> = OnceLock::new();
 static ENGINE_STARTED: OnceLock<()> = OnceLock::new();
 static EPOCH: OnceLock<Instant> = OnceLock::new();
 static HOOK_RUN_LOOP: AtomicUsize = AtomicUsize::new(0);
 static ACTIVE_TAP: AtomicUsize = AtomicUsize::new(0);
+static AX_SYSTEM_WIDE: OnceLock<usize> = OnceLock::new();
 
+/// 动画核心与条件变量共用同一把锁，消除“检查活跃态后再睡眠”的丢唤醒竞态
 static SCROLLER: Mutex<Scroller> = Mutex::new(Scroller {
     vertical: crate::scroller::Axis::DEFAULT,
     horizontal: crate::scroller::Axis::DEFAULT,
 });
-static WAKE_LOCK: Mutex<bool> = Mutex::new(false);
 static WAKE_CV: Condvar = Condvar::new();
 
 static LAST_APP: Mutex<String> = Mutex::new(String::new());
+static LAST_APP_GEN: AtomicU64 = AtomicU64::new(0);
 
 struct TargetCache {
     x: f64,
     y: f64,
     at: Option<Instant>,
     app: String,
+    aliases: Vec<String>,
+    excluded: bool,
+    cfg_gen: u64,
 }
 static TARGET_CACHE: Mutex<TargetCache> = Mutex::new(TargetCache {
     x: 0.0,
     y: 0.0,
     at: None,
     app: String::new(),
+    aliases: Vec::new(),
+    excluded: false,
+    cfg_gen: 0,
 });
 
+#[inline]
 fn now_ms() -> f64 {
     EPOCH.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
 fn wake_ticker() {
-    if let Ok(mut ready) = WAKE_LOCK.lock() {
-        *ready = true;
-        WAKE_CV.notify_one();
+    let _guard = SCROLLER.lock();
+    WAKE_CV.notify_one();
+}
+
+/// 单实例互斥锁：防止重复启动挂载双份 CGEventTap 导致滚轮被双重拦截
+pub(crate) fn acquire_single_instance() -> bool {
+    let lock_path = std::env::var_os("HOME")
+        .map(|h| {
+            PathBuf::from(h)
+                .join("Library")
+                .join("Application Support")
+                .join("NiScroll")
+                .join("niscroll.lock")
+        })
+        .unwrap_or_else(|| PathBuf::from("/tmp/niscroll.lock"));
+
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let Ok(file) = OpenOptions::new().create(true).write(true).open(&lock_path) else {
+        return true;
+    };
+    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+    if rc != 0 {
+        return false;
+    }
+    let _ = INSTANCE_LOCK.set(file);
+    true
+}
+
+/// 激活 LSUIElement 应用，使打开的设置/关于窗口立刻获得前景焦点并正常重绘
+pub(crate) fn activate_app() {
+    unsafe {
+        let cls = objc_getClass(b"NSApplication\0".as_ptr() as *const c_char);
+        if cls.is_null() {
+            return;
+        }
+        let sel_shared = sel_registerName(b"sharedApplication\0".as_ptr() as *const c_char);
+        let msg_shared: unsafe extern "C" fn(*const c_void, *const c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as *const c_void);
+        let app = msg_shared(cls, sel_shared);
+        if app.is_null() {
+            return;
+        }
+        let sel_activate = sel_registerName(b"activateIgnoringOtherApps:\0".as_ptr() as *const c_char);
+        let msg_activate: unsafe extern "C" fn(*mut c_void, *const c_void, i8) =
+            std::mem::transmute(objc_msgSend as *const c_void);
+        msg_activate(app, sel_activate, 1);
     }
 }
 
@@ -120,6 +187,11 @@ pub(crate) fn request_exit() {
 
 pub(crate) fn last_scrolled_app() -> Option<String> {
     LAST_APP.lock().ok().filter(|s| !s.is_empty()).map(|s| s.clone())
+}
+
+#[inline]
+pub(crate) fn last_scrolled_app_gen() -> u64 {
+    LAST_APP_GEN.load(Ordering::Acquire)
 }
 
 /// 提示用户授予辅助功能权限（未授权时系统会自动弹出授权引导）
@@ -146,23 +218,45 @@ pub(crate) fn check_accessibility_permission(prompt: bool) -> bool {
     }
 }
 
+#[inline]
+pub(crate) fn is_accessibility_trusted() -> bool {
+    check_accessibility_permission(false)
+}
+
+pub(crate) fn open_accessibility_settings() {
+    let _ = Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        .spawn();
+}
+
 fn display_hz_for_id(id: CGDirectDisplayID) -> Option<u32> {
     unsafe {
         let mode = CGDisplayCopyDisplayMode(id);
-        if mode.is_null() {
-            return None;
+        if !mode.is_null() {
+            let rate = CGDisplayModeGetRefreshRate(mode);
+            CGDisplayModeRelease(mode);
+            if (30.0..=1000.0).contains(&rate) {
+                return Some(rate.round() as u32);
+            }
         }
-        let rate = CGDisplayModeGetRefreshRate(mode);
-        CGDisplayModeRelease(mode);
-        if rate >= 30.0 && rate <= 1000.0 {
-            Some(rate.round() as u32)
-        } else {
-            None
+        // Apple Silicon ProMotion 内建屏在 CGDisplayModeGetRefreshRate 常返回 0.0，
+        // 回退到 CVDisplayLink 获取真实的标称刷新率（如 120 Hz）
+        let mut link: CVDisplayLinkRef = ptr::null_mut();
+        if CVDisplayLinkCreateWithCGDisplay(id, &mut link) == 0 && !link.is_null() {
+            let period = CVDisplayLinkGetNominalOutputVideoRefreshPeriod(link);
+            CVDisplayLinkRelease(link);
+            if (period.flags & K_CV_TIME_IS_INDEFINITE) == 0 && period.time_value > 0 && period.time_scale > 0 {
+                let rate = period.time_scale as f64 / period.time_value as f64;
+                if (30.0..=1000.0).contains(&rate) {
+                    return Some(rate.round() as u32);
+                }
+            }
         }
+        None
     }
 }
 
-/// 查询鼠标所在显示器的刷新率（内建屏幕若返回 0 则回退到 60 Hz）
+/// 查询鼠标所在显示器的刷新率（ProMotion 屏自动通过 CVDisplayLink 识别）
 pub(crate) fn query_display_hz() -> u32 {
     unsafe {
         let ev = CGEventCreate(ptr::null());
@@ -236,6 +330,12 @@ unsafe fn cf_string_to_rust(s: CFStringRef) -> Option<String> {
     if len <= 0 {
         return Some(String::new());
     }
+    // 常规进程名走栈上 256B 缓冲，避免热路径堆分配
+    let mut stack = [0u8; 256];
+    if CFStringGetCString(s, stack.as_mut_ptr() as *mut i8, stack.len() as CFIndex, K_CF_STRING_ENCODING_UTF8) {
+        let nul = stack.iter().position(|&b| b == 0).unwrap_or(stack.len());
+        return Some(String::from_utf8_lossy(&stack[..nul]).into_owned());
+    }
     let max_size = CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) + 1;
     let mut buf = vec![0u8; max_size as usize];
     if CFStringGetCString(s, buf.as_mut_ptr() as *mut i8, max_size, K_CF_STRING_ENCODING_UTF8) {
@@ -260,15 +360,63 @@ unsafe fn process_name_for_pid(pid: i32) -> Option<String> {
     Some(String::from_utf8_lossy(&buf[..nul]).to_lowercase())
 }
 
+/// 从可执行文件完整路径提取未本地化的 `.app` 包名与二进制名（均为小写）
+fn extract_app_names_from_path(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for seg in path.split('/') {
+        if let Some(app) = seg.strip_suffix(".app") {
+            let lower = app.to_lowercase();
+            if !lower.is_empty() && !out.contains(&lower) {
+                out.push(lower);
+            }
+        }
+    }
+    if let Some(bin) = path.rsplit('/').next() {
+        let lower = bin.to_lowercase();
+        if !lower.is_empty() && !out.contains(&lower) {
+            out.push(lower);
+        }
+    }
+    out
+}
+
+unsafe fn process_aliases_for_pid(pid: i32) -> Vec<String> {
+    if pid <= 0 {
+        return Vec::new();
+    }
+    let mut buf = [0u8; 1024];
+    let len = proc_pidpath(pid, buf.as_mut_ptr() as *mut c_void, buf.len() as u32);
+    if len > 0 {
+        let n = (len as usize).min(buf.len());
+        let nul = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
+        let path = String::from_utf8_lossy(&buf[..nul]);
+        let names = extract_app_names_from_path(&path);
+        if !names.is_empty() {
+            return names;
+        }
+    }
+    process_name_for_pid(pid).into_iter().collect()
+}
+
+/// 缓存系统级 AXUIElement 并施加 20ms 硬超时，防止卡死应用拖慢或触发 CGEventTap 超时禁用
+unsafe fn system_wide_ax() -> AXUIElementRef {
+    *AX_SYSTEM_WIDE.get_or_init(|| {
+        let sys = AXUIElementCreateSystemWide();
+        if !sys.is_null() {
+            let _ = AXUIElementSetMessagingTimeout(sys, 0.02);
+        }
+        sys as usize
+    }) as AXUIElementRef
+}
+
 /// 通过辅助功能命中测试识别光标下真实 UI 归属进程（可穿透透明层并准确命中启动台 / 程序坞）
 unsafe fn ax_process_name_at(pt: CGPoint) -> Option<String> {
-    let sys = AXUIElementCreateSystemWide();
+    let sys = system_wide_ax();
     if sys.is_null() {
         return None;
     }
     let mut elem: AXUIElementRef = ptr::null();
     let err = AXUIElementCopyElementAtPosition(sys, pt.x as f32, pt.y as f32, &mut elem);
-    CFRelease(sys);
     if err != 0 || elem.is_null() {
         return None;
     }
@@ -281,11 +429,19 @@ unsafe fn ax_process_name_at(pt: CGPoint) -> Option<String> {
     process_name_for_pid(pid)
 }
 
-unsafe fn app_name_at(pt: CGPoint) -> Option<String> {
+struct AppIdentity {
+    primary: String,
+    aliases: Vec<String>,
+}
+
+unsafe fn app_identity_at(pt: CGPoint) -> Option<AppIdentity> {
     // 启动台（Launchpad）由 Dock 进程在非 0 窗口层渲染，常规 layer==0 遍历会漏掉
     if let Some(ax_proc) = ax_process_name_at(pt) {
         if ax_proc == "dock" {
-            return Some("launchpad".to_string());
+            return Some(AppIdentity {
+                primary: "launchpad".to_string(),
+                aliases: vec!["launchpad".to_string(), "dock".to_string(), "com.apple.dock".to_string()],
+            });
         }
     }
 
@@ -297,7 +453,7 @@ unsafe fn app_name_at(pt: CGPoint) -> Option<String> {
         return None;
     }
     let count = CFArrayGetCount(list);
-    let mut found: Option<String> = None;
+    let mut found: Option<AppIdentity> = None;
     for i in 0..count {
         let dict = CFArrayGetValueAtIndex(list, i) as CFDictionaryRef;
         if dict.is_null() {
@@ -325,12 +481,24 @@ unsafe fn app_name_at(pt: CGPoint) -> Option<String> {
             && pt.y >= rect.origin.y
             && pt.y <= rect.origin.y + rect.size.height
         {
+            let mut aliases = Vec::new();
+            let pid_num = CFDictionaryGetValue(dict, kCGWindowOwnerPID as CFTypeRef) as CFNumberRef;
+            let mut pid: i32 = 0;
+            if !pid_num.is_null()
+                && CFNumberGetValue(pid_num, K_CF_NUMBER_SINT32_TYPE, &mut pid as *mut i32 as *mut c_void)
+            {
+                aliases = process_aliases_for_pid(pid);
+            }
             let owner = CFDictionaryGetValue(dict, kCGWindowOwnerName as CFTypeRef) as CFStringRef;
             if let Some(name) = cf_string_to_rust(owner) {
-                if !name.is_empty() {
-                    found = Some(name.to_lowercase());
-                    break;
+                let lower = name.to_lowercase();
+                if !lower.is_empty() && !aliases.contains(&lower) {
+                    aliases.push(lower);
                 }
+            }
+            if let Some(primary) = aliases.first().cloned() {
+                found = Some(AppIdentity { primary, aliases });
+                break;
             }
         }
     }
@@ -349,33 +517,59 @@ fn own_app_name() -> &'static str {
 }
 
 unsafe fn target_wants_passthrough(pt: CGPoint) -> bool {
-    let app = {
+    let cfg = crate::engine::config();
+    let gen = cfg.generation();
+    let mut new_app: Option<String> = None;
+
+    let excluded = {
         let mut cache = match TARGET_CACHE.lock() {
             Ok(c) => c,
             Err(_) => return false,
         };
         let fresh = cache.at.map(|t| t.elapsed() < Duration::from_millis(150)).unwrap_or(false);
         let close = (cache.x - pt.x).abs() < 4.0 && (cache.y - pt.y).abs() < 4.0;
+        if fresh && close && cache.cfg_gen == gen {
+            return cache.excluded;
+        }
         if !(fresh && close) {
             cache.x = pt.x;
             cache.y = pt.y;
             cache.at = Some(Instant::now());
-            cache.app = app_name_at(pt).unwrap_or_default();
+            match app_identity_at(pt) {
+                Some(id) => {
+                    if id.primary != cache.app {
+                        cache.app = id.primary;
+                        if !cache.app.is_empty() && cache.app != own_app_name() {
+                            new_app = Some(cache.app.clone());
+                        }
+                    }
+                    cache.aliases = id.aliases;
+                }
+                None => {
+                    cache.app.clear();
+                    cache.aliases.clear();
+                }
+            }
         }
-        cache.app.clone()
+        cache.excluded = if cache.aliases.is_empty() {
+            false
+        } else {
+            let refs: Vec<&str> = cache.aliases.iter().map(|s| s.as_str()).collect();
+            cfg.read(|s| s.is_excluded_any(&refs, &[]))
+        };
+        cache.cfg_gen = gen;
+        cache.excluded
     };
 
-    if !app.is_empty() && app != own_app_name() {
+    if let Some(app) = new_app {
         if let Ok(mut last) = LAST_APP.lock() {
             if *last != app {
-                *last = app.clone();
+                *last = app;
+                LAST_APP_GEN.fetch_add(1, Ordering::Release);
             }
         }
     }
-    if app.is_empty() {
-        return false;
-    }
-    crate::engine::config().read(|s| s.is_excluded(&app, &[]))
+    excluded
 }
 
 enum Route {
@@ -388,25 +582,33 @@ unsafe fn reverse_event_in_place(event: CGEventRef, rev_v: bool, rev_h: bool) {
     if !rev_v && !rev_h {
         return;
     }
-    // 必须先读出所有字段：写入 DeltaAxis 会让 CoreGraphics 重算 PointDelta / FixedPtDelta
-    let delta1 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1);
-    let delta2 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2);
-    let fixed1 = CGEventGetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1);
-    let fixed2 = CGEventGetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2);
-    let point1 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1);
-    let point2 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2);
+    // 按需读取：先读出目标轴全部字段再按 Delta -> FixedPt -> Point 顺序写回
+    if rev_v {
+        let delta1 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1);
+        let fixed1 = CGEventGetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1);
+        let point1 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1);
+        if delta1 != 0 || point1 != 0 || fixed1 != 0.0 {
+            CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1, delta1.wrapping_neg());
+            CGEventSetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1, -fixed1);
+            CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1, point1.wrapping_neg());
+        }
+    }
+    if rev_h {
+        let delta2 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2);
+        let fixed2 = CGEventGetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2);
+        let point2 = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2);
+        if delta2 != 0 || point2 != 0 || fixed2 != 0.0 {
+            CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2, delta2.wrapping_neg());
+            CGEventSetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2, -fixed2);
+            CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2, point2.wrapping_neg());
+        }
+    }
+}
 
-    // 写入顺序：DeltaAxis -> FixedPtDelta -> PointDelta
-    if rev_v && (delta1 != 0 || point1 != 0 || fixed1 != 0.0) {
-        CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1, delta1.wrapping_neg());
-        CGEventSetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS1, -fixed1);
-        CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS1, point1.wrapping_neg());
-    }
-    if rev_h && (delta2 != 0 || point2 != 0 || fixed2 != 0.0) {
-        CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2, delta2.wrapping_neg());
-        CGEventSetDoubleValueField(event, K_CG_SCROLL_WHEEL_EVENT_FIXED_PT_DELTA_AXIS2, -fixed2);
-        CGEventSetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_POINT_DELTA_AXIS2, point2.wrapping_neg());
-    }
+#[inline]
+fn modifier_keys_down() -> bool {
+    let flags = unsafe { CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION_STATE) };
+    (flags & (K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_CONTROL | K_CG_EVENT_FLAG_MASK_ALTERNATE)) != 0
 }
 
 unsafe fn route_event(event: CGEventRef) -> Route {
@@ -420,13 +622,10 @@ unsafe fn route_event(event: CGEventRef) -> Route {
         || CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_MOMENTUM_PHASE) != 0;
     let is_trackpad = is_continuous || has_phase;
 
-    let cfg = crate::engine::config();
-    let (enabled, shift_h, h_smooth, rev_v, rev_h) = cfg.read(|s| {
-        let (rv, rh) = s.should_reverse(is_trackpad);
-        (s.smooth_enabled, s.shift_horizontal, s.horizontal_smooth, rv, rh)
-    });
-
+    // 钩子热路径通过单个原子加载获取全部布尔开关，零 Mutex 争用
+    let flags_cfg = crate::engine::config().fast_flags();
     if is_trackpad {
+        let (rev_v, rev_h) = flags_cfg.should_reverse(true);
         reverse_event_in_place(event, rev_v, rev_h);
         return Route::Pass;
     }
@@ -438,52 +637,21 @@ unsafe fn route_event(event: CGEventRef) -> Route {
     let modifier_pass = (flags
         & (K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_CONTROL | K_CG_EVENT_FLAG_MASK_ALTERNATE))
         != 0;
-    if !enabled || passthrough || modifier_pass {
-        reverse_event_in_place(event, rev_v, rev_h);
-        return Route::Pass;
-    }
+    let shift_down = (flags & K_CG_EVENT_FLAG_MASK_SHIFT) != 0;
 
     let dy = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS1);
     let dx = CGEventGetIntegerValueField(event, K_CG_SCROLL_WHEEL_EVENT_DELTA_AXIS2);
-    let shift_down = (flags & K_CG_EVENT_FLAG_MASK_SHIFT) != 0;
-
     // 使用符号（±1 格）交给 SmoothScroll 加速算法处理，避免与 macOS 原生滚轮加速叠加
-    let sign = |v: i64, rev: bool| -> f64 {
-        let s = if v > 0 { 1.0 } else { -1.0 };
-        if rev { -s } else { s }
-    };
+    let v_notches = if dy > 0 { 1.0 } else if dy < 0 { -1.0 } else { 0.0 };
+    let h_notches = if dx > 0 { 1.0 } else if dx < 0 { -1.0 } else { 0.0 };
 
-    if shift_down {
-        if dx != 0 {
-            return if h_smooth {
-                Route::Horizontal(sign(dx, rev_h))
-            } else {
-                reverse_event_in_place(event, false, rev_h);
-                Route::Pass
-            };
-        }
-        if dy != 0 {
-            return if shift_h && h_smooth {
-                Route::Horizontal(sign(dy, rev_h))
-            } else {
-                reverse_event_in_place(event, rev_v, false);
-                Route::Pass
-            };
-        }
-        return Route::Pass;
-    }
-
-    if dy != 0 {
-        Route::Vertical(sign(dy, rev_v))
-    } else if dx != 0 {
-        if h_smooth {
-            Route::Horizontal(sign(dx, rev_h))
-        } else {
-            reverse_event_in_place(event, false, rev_h);
+    match decide_scroll_route(flags_cfg, false, passthrough, modifier_pass, shift_down, v_notches, h_notches, false) {
+        ScrollDecision::Pass { rev_v, rev_h } => {
+            reverse_event_in_place(event, rev_v, rev_h);
             Route::Pass
         }
-    } else {
-        Route::Pass
+        ScrollDecision::SmoothVertical(n) => Route::Vertical(n),
+        ScrollDecision::SmoothHorizontal(n) => Route::Horizontal(n),
     }
 }
 
@@ -509,7 +677,25 @@ unsafe extern "C" fn event_tap_callback(
         return event;
     }
 
-    let params = crate::engine::config().params();
+    let params = {
+        use std::cell::Cell;
+        thread_local! {
+            static HOOK_PARAMS: Cell<(u64, crate::scroller::Params)> =
+                Cell::new((0, crate::scroller::Params::default()));
+        }
+        let cfg = crate::engine::config();
+        let gen = cfg.generation();
+        HOOK_PARAMS.with(|cell| {
+            let (cached_gen, cached) = cell.get();
+            if cached_gen == gen {
+                cached
+            } else {
+                let fresh = cfg.params();
+                cell.set((gen, fresh));
+                fresh
+            }
+        })
+    };
     let now = now_ms();
     if let Ok(mut sc) = SCROLLER.lock() {
         match route {
@@ -517,8 +703,8 @@ unsafe extern "C" fn event_tap_callback(
             Route::Horizontal(n) => sc.horizontal.push_scaled(n, now, &params, 1.0),
             Route::Pass => {}
         }
+        WAKE_CV.notify_one();
     }
-    wake_ticker();
     ptr::null_mut()
 }
 
@@ -537,25 +723,31 @@ fn send_scroll(dy: i32, dx: i32) {
 }
 
 fn ticker_loop() {
+    unsafe {
+        let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
     let cfg = crate::engine::config();
     let mut frame = Duration::from_secs_f64(1.0 / cfg.detected_hz() as f64);
     let mut last_hz_check = Instant::now() - Duration::from_secs(10);
+    let mut next_tick: Option<Instant> = None;
+    let mut cached_gen = 0u64;
+    let mut params = crate::scroller::Params::default();
 
     loop {
         if crate::engine::should_exit() {
             break;
         }
 
-        let active = SCROLLER.lock().map(|s| s.is_active()).unwrap_or(false);
-        if !active {
-            if let Ok(mut ready) = WAKE_LOCK.lock() {
-                if !*ready && !crate::engine::should_exit() {
-                    let _ = WAKE_CV.wait_timeout(ready, Duration::from_secs(1));
-                } else {
-                    *ready = false;
-                }
+        // 单锁条件变量等待：彻底避免丢唤醒，且空闲时重置锁相时钟
+        {
+            let Ok(guard) = SCROLLER.lock() else { break; };
+            if !guard.is_active() {
+                next_tick = None;
+                let _ = WAKE_CV.wait_timeout_while(guard, Duration::from_secs(1), |sc| {
+                    !sc.is_active() && !crate::engine::should_exit()
+                });
+                continue;
             }
-            continue;
         }
 
         if last_hz_check.elapsed() > Duration::from_secs(2) {
@@ -565,9 +757,41 @@ fn ticker_loop() {
             frame = Duration::from_secs_f64(1.0 / hz as f64);
         }
 
-        std::thread::sleep(frame);
+        // 绝对截止时间锁相帧时钟：首帧半周期起步降低起手延迟，后续严格按 frame 推进消除累计漂移
+        let now_inst = Instant::now();
+        let deadline = match next_tick {
+            None => now_inst + frame / 2,
+            Some(prev) => {
+                let candidate = prev + frame;
+                if candidate + frame < now_inst {
+                    now_inst + frame
+                } else {
+                    candidate
+                }
+            }
+        };
+        next_tick = Some(deadline);
+        if let Some(wait) = deadline.checked_duration_since(now_inst) {
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        }
 
-        let params = cfg.params();
+        // 防止惯性滚动期间用户按下 Cmd/Ctrl/Option 触发意外缩放：立即清空残余队列并停止注入
+        if modifier_keys_down() {
+            if let Ok(mut sc) = SCROLLER.lock() {
+                sc.clear();
+            }
+            next_tick = None;
+            continue;
+        }
+
+        let gen = cfg.generation();
+        if gen != cached_gen {
+            params = cfg.params();
+            cached_gen = gen;
+        }
+
         let now = now_ms();
         let (v, h) = match SCROLLER.lock() {
             Ok(mut sc) => (sc.vertical.tick(now, &params), sc.horizontal.tick(now, &params)),
@@ -583,6 +807,7 @@ pub(crate) fn start_engine() {
         let _ = check_accessibility_permission(true);
 
         let _ = std::thread::Builder::new().name("niscroll-hook".into()).spawn(move || unsafe {
+            let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
             let mask: CGEventMask = 1u64 << K_CG_EVENT_SCROLL_WHEEL;
             // 若用户尚未在“系统设置 -> 隐私与安全性 -> 辅助功能”中授权，等待授权后自动挂载
             let tap = loop {
@@ -649,11 +874,20 @@ struct CGRect {
     size: CGSize,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CVTime {
+    time_value: i64,
+    time_scale: i32,
+    flags: i32,
+}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     static kCGWindowLayer: CFStringRef;
     static kCGWindowBounds: CFStringRef;
     static kCGWindowOwnerName: CFStringRef;
+    static kCGWindowOwnerPID: CFStringRef;
 
     fn CGEventTapCreate(
         tap: CGEventTapLocation,
@@ -676,6 +910,7 @@ unsafe extern "C" {
     fn CGEventPost(tap: CGEventTapLocation, event: CGEventRef);
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventGetFlags(event: CGEventRef) -> CGEventFlags;
+    fn CGEventSourceFlagsState(state_id: i32) -> CGEventFlags;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: CGEventField) -> i64;
     fn CGEventSetIntegerValueField(event: CGEventRef, field: CGEventField, value: i64);
     fn CGEventGetDoubleValueField(event: CGEventRef, field: CGEventField) -> f64;
@@ -694,6 +929,13 @@ unsafe extern "C" {
 
     fn CGWindowListCopyWindowInfo(option: CGWindowListOption, relative_to_window: CGWindowID) -> CFArrayRef;
     fn CGRectMakeWithDictionaryRepresentation(dict: CFDictionaryRef, rect: *mut CGRect) -> bool;
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    fn CVDisplayLinkCreateWithCGDisplay(display_id: CGDirectDisplayID, display_link_out: *mut CVDisplayLinkRef) -> i32;
+    fn CVDisplayLinkGetNominalOutputVideoRefreshPeriod(display_link: CVDisplayLinkRef) -> CVTime;
+    fn CVDisplayLinkRelease(display_link: CVDisplayLinkRef);
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -733,6 +975,7 @@ unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> bool;
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
+    fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_in_seconds: f32) -> AXError;
     fn AXUIElementCopyElementAtPosition(
         application: AXUIElementRef,
         x: f32,
@@ -742,13 +985,35 @@ unsafe extern "C" {
     fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
 }
 
+#[link(name = "objc")]
+unsafe extern "C" {
+    fn objc_getClass(name: *const c_char) -> *const c_void;
+    fn sel_registerName(name: *const c_char) -> *const c_void;
+    fn objc_msgSend();
+}
+
 unsafe extern "C" {
     fn proc_name(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
+    fn proc_pidpath(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
+    fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    fn flock(fd: i32, operation: i32) -> i32;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extract_app_names_handles_macos_bundles() {
+        assert_eq!(
+            extract_app_names_from_path("/System/Applications/Preview.app/Contents/MacOS/Preview"),
+            vec!["preview"]
+        );
+        assert_eq!(
+            extract_app_names_from_path("/Applications/Adobe Acrobat.app/Contents/MacOS/AdobeAcrobat"),
+            vec!["adobe acrobat", "adobeacrobat"]
+        );
+    }
 
     #[test]
     fn reverse_event_in_place_negates_selected_axes() {

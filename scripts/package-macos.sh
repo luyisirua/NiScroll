@@ -67,8 +67,19 @@ cat > "$APP/Contents/Info.plist" << EOF
 </plist>
 EOF
 
-# Ad-hoc 签名，避免本地运行时因缺少签名导致图标或辅助功能权限异常
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
+# 优先使用本地持久化代码签名证书（确保覆盖安装后 macOS 辅助功能权限自动继承）；找不到时回退 ad-hoc 签名
+SIGN_ID="${CODESIGN_IDENTITY:-}"
+if [ -z "$SIGN_ID" ]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"NiScroll Local Sign"'; then
+    SIGN_ID="NiScroll Local Sign"
+  else
+    SIGN_ID="-"
+  fi
+fi
+
+echo "Code signing with identity: $SIGN_ID"
+codesign --force --deep --sign "$SIGN_ID" "$APP"
+codesign --verify --deep --strict "$APP"
 
 rm -rf "dist/NiScroll.app"
 cp -R "$APP" "dist/NiScroll.app"

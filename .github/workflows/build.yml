@@ -35,8 +35,6 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             artifact: NiScroll-macos-arm64
-          - target: x86_64-apple-darwin
-            artifact: NiScroll-macos-x64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -49,12 +47,13 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }}
       - name: Package .dmg
         run: |
+          VERSION="$(awk -F'"' '/^version =/{print $2; exit}' Cargo.toml)"
           APP="dmg_root/NiScroll.app"
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" dist
           cp "target/${{ matrix.target }}/release/NiScroll" "$APP/Contents/MacOS/NiScroll"
           chmod +x "$APP/Contents/MacOS/NiScroll"
           cp "resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
-          cat > "$APP/Contents/Info.plist" << 'EOF'
+          cat > "$APP/Contents/Info.plist" << EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -66,9 +65,9 @@ jobs:
             <key>CFBundleIdentifier</key>
             <string>com.niscroll.app</string>
             <key>CFBundleVersion</key>
-            <string>1.2.2</string>
+            <string>${VERSION}</string>
             <key>CFBundleShortVersionString</key>
-            <string>1.2.2</string>
+            <string>${VERSION}</string>
             <key>CFBundleExecutable</key>
             <string>NiScroll</string>
             <key>CFBundleIconFile</key>
@@ -109,10 +108,12 @@ jobs:
             --repo "${GITHUB_REPOSITORY}" \
             --title "NiScroll ${TAG}" \
             --notes "## 更新内容
-          - 统一 Theme 浅色/深色界面与纯 Slint 原语控件，修复 Windows 深色模式下设置页文字对比度问题
-          - 修复 macOS 打开设置窗口时因 \`accesskit_macos\` 重入导致的闪退问题
-          - 适配 macOS 菜单栏模板图标（Template Image）动态着色，随浅色/深色菜单栏自动切换
-          - 优化关于页面排版与 macOS 打包图标
+          - 架构与热路径重构：统一跨平台滚动路由判定、锁相帧时钟、位标志快路径、防抖配置原子持久化与单实例互斥锁
+          - macOS 增强：ProMotion 120Hz 刷新率识别（CVDisplayLink）、中文本地化应用别名匹配、辅助功能权限状态提醒与一键跳转授权、窗口关闭销毁重建与前景激活
+          - Windows 增强：改用 Win32 注册表 API 实现开机自启（无需拉起 reg.exe）、修复触控板/放行模式方向翻转，以及惯性期间按下修饰键自动清空队列防误缩放
+          - 界面优化：修复复选框间歇性点击与勾选态不同步问题、精简设置与关于页文案、新增强制平滑名单清空按钮
+          - 发布精简：仅发布 Windows x64 与 macOS Apple Silicon (arm64) 版本
 
+          ### 下载说明
           - Windows：直接运行 \`NiScroll-windows-x64.exe\`
-          - macOS：打开对应架构的 \`.dmg\`，将 \`NiScroll.app\` 拖入应用程序，首次运行授予辅助功能权限"
+          - macOS (Apple Silicon)：打开 \`NiScroll-macos-arm64.dmg\`，将 \`NiScroll.app\` 拖入应用程序，首次运行授予辅助功能权限"
